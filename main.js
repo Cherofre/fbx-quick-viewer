@@ -313,6 +313,36 @@ function runSmokeAssertions(targetWindow) {
             applyUVControlState(originalUVState);
             clearUVHistory();
 
+            if (typeof collectModelUVChannels !== 'function' || typeof doesItemMatchSearch !== 'function' || typeof syncGridBadges !== 'function') {
+                return { ok: false, reason: 'UV metadata discovery helpers are not available' };
+            }
+            const smokeGeometry = new THREE.BufferGeometry();
+            smokeGeometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+            smokeGeometry.setAttribute('uv2', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2));
+            const smokeMaterial = new THREE.MeshBasicMaterial();
+            const smokeUVModel = new THREE.Group();
+            smokeUVModel.add(new THREE.Mesh(smokeGeometry, smokeMaterial));
+            const smokeUVChannels = collectModelUVChannels(smokeUVModel);
+            const smokeUVItem = {
+                name: 'plain-model.fbx',
+                relativePath: 'plain-model.fbx',
+                uvChannels: smokeUVChannels,
+                uvMetadataStatus: 'detected',
+                isTemporary: true
+            };
+            if (!doesItemMatchSearch(smokeUVItem, 'uv2')) {
+                return { ok: false, reason: 'UV2 metadata was not included in search matching' };
+            }
+            const smokeBadgeHost = document.createElement('div');
+            const smokeBadgeGroup = syncGridBadges(smokeBadgeHost, smokeUVItem);
+            if (!smokeBadgeGroup || smokeBadgeGroup.children.length !== 2
+                || smokeBadgeGroup.children[0].textContent !== '临时'
+                || smokeBadgeGroup.children[1].textContent !== 'UV2') {
+                return { ok: false, reason: 'temporary and UV2 badges did not render separately' };
+            }
+            smokeGeometry.dispose();
+            smokeMaterial.dispose();
+
             if (smokeFile) {
                 localStorage.setItem('fbx_first_run_setup_v1', '1');
                 const opened = await window.electronAPI.invoke('open-fbx-in-new-window', smokeFile);

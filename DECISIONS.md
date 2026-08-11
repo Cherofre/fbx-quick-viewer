@@ -1,5 +1,19 @@
 ## Active Decisions
 
+### Detect UV metadata without requiring model selection
+
+- Status: active
+- Date: 2026-08-11
+- Decision: In list mode, inspect uncached UV metadata sequentially for up to 300 models during normal browsing. In grid mode, reuse the FBX object already parsed for thumbnail generation and run metadata-only parsing only when a thumbnail is cached. An explicit UV search queues all remaining unknown items and refreshes matching results as metadata becomes available.
+- Reason: UV2 badges and UV-aware search must work before selection, while large production folders must not trigger unlimited concurrent FBX parsing or duplicate normal thumbnail work.
+
+### Group temporary and UV badges in one layout container
+
+- Status: active
+- Date: 2026-08-11
+- Decision: Render grid status badges in a single upper-left flex group, ordered as temporary status followed by the detected UV channel badge.
+- Reason: Independent absolute positioning placed both badges at the same coordinates. A shared container gives deterministic spacing and keeps the right side free for the favorite action.
+
 ### Register as an FBX default-app candidate without overriding Windows consent
 
 - Status: active

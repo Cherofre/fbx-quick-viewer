@@ -1,18 +1,22 @@
 ## Current Snapshot
 
-- Last Updated: 2026-07-31
-- Branch: `master`; release branch `release/v1.0.6` is retained at the published tag.
-- Worktree: Clean after publishing v1.0.6; `dist/` remains ignored.
+- Last Updated: 2026-08-11
+- Branch: `fix/v1.0.7-uv2-badges`, based on the published v1.0.6 `master`.
+- Worktree: Contains the focused UV metadata/search/badge fix and its regression test; `dist/` remains ignored.
 - Superpowers Phase: Not active for this release.
 - Superpowers Plan: None; existing plans describe earlier releases and features.
-- Goal: Prepare v1.0.6 with Windows FBX default-app registration, configurable current/new-window external opens, independent texture rotation controls, and the accumulated UI fixes.
-- Phase: v1.0.6 is published on GitHub; post-release installed-app verification remains.
-- Result: The installer registers as a per-user FBX open candidate without changing `UserChoice`. Explorer opens default to a temporary item in the current window, with an optional isolated new-window mode. Texture angle and continuous rotation speed are independent, and replacement textures preserve preview parameters.
+- Goal: Make UV2 metadata visible without selecting a model, include UV channel labels in search, and keep temporary/UV badges from overlapping.
+- Phase: Implementation and local verification complete; awaiting user validation before deciding whether to prepare v1.0.7.
+- Result: List view detects UV metadata in a bounded background queue, grid view reuses thumbnail parsing and only falls back to separate detection for cached thumbnails, `uv2` searches both filenames and UV channel metadata, and grid badges share a stable horizontal group.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
-- External verification: The user accepted the current-window behavior after iterative testing and authorized the v1.0.6 release. The final window-restore black-frame mitigation and the installed 1.0.5-to-1.0.6 automatic update still require final package verification.
+- External verification: The user reported another computer had already updated to v1.0.6, confirming the live update feed and version transition. Install-directory and data preservation were not separately audited. The UV2 fix has been checked locally with a real production model and still awaits the user's production-folder validation.
 
 ## Verification Evidence
 
+- `npm test` passed on 2026-08-11, including the new UV metadata discovery regression and Electron smoke assertions for UV2 search plus separate temporary/UV2 badges.
+- Real model check: `G:/SU_Master/asset/client/gfx/tx_mesh/ceshi_uv2_001/fbx/ceshiuv2_001.fbx` displayed UV2 before an extra selection click.
+- Visual check in list and grid modes confirmed `临时` and `UV2` render separately; grid mode places them side by side at the upper-left without colliding with the favorite control.
+- Grid mode reuses UV data from thumbnail FBX parsing. Existing cached thumbnails queue metadata-only parsing, avoiding a second parse for newly generated thumbnails.
 - v1.0.6 `npm test`: all suites passed, including texture rotation, default-app behavior, multi-window isolation, legacy regressions, and Electron smoke.
 - Electron smoke requested and created a real second `BrowserWindow` inside the single application process.
 - `npm audit --audit-level=high`: zero known vulnerabilities after updating electron-builder to 26.15.7 and overriding vulnerable `brace-expansion` versions with 5.0.9.
@@ -66,8 +70,10 @@
 
 ## Risks
 
+- Normal list browsing automatically inspects at most the first 300 uncached models; an explicit UV search queues remaining unknown models and may populate results progressively on very large folders.
+- The package version remains 1.0.6 on this fix branch until the user approves preparing a v1.0.7 release.
 - Final installed-package checks remain for current-window/new-window Explorer opens and the window-restore black-frame mitigation.
-- A real 1.0.5 background download and restart installation can only be validated after 1.0.6 is available through the GitHub latest-release feed.
+- A real 1.0.5-to-1.0.6 update was observed on another computer, but preservation of a non-default install directory and existing data still needs an explicit audit.
 - 3ds Max controls whether dropping an FBX opens an import dialog.
 - Windows blocks drag-and-drop from a lower-integrity process into an elevated 3ds Max process.
 - Three.js r128 and the vendored loaders remain old and should be upgraded only with model-rendering regression coverage.

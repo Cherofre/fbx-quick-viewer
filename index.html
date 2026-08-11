@@ -531,11 +531,20 @@
             line-height: 1;
             flex: 0 0 auto;
         }
-        .grid-uv-badge {
+        .grid-badge-group {
             position: absolute;
             top: 6px;
             left: 6px;
             z-index: 21;
+            display: flex;
+            align-items: center;
+            gap: 4px;
+            max-width: calc(100% - 42px);
+            pointer-events: none;
+        }
+        .grid-uv-badge {
+            display: inline-flex;
+            align-items: center;
             padding: 2px 5px;
             border: 1px solid rgba(79, 193, 255, 0.65);
             border-radius: 3px;
@@ -544,7 +553,7 @@
             font-size: 10px;
             font-weight: 600;
             line-height: 1;
-            pointer-events: none;
+            white-space: nowrap;
         }
         .fav-icon {
             cursor: pointer;
@@ -601,10 +610,8 @@
             background: rgba(0, 0, 0, 0.6);
         }
         .grid-temporary-badge {
-            position: absolute;
-            top: 6px;
-            left: 6px;
-            z-index: 20;
+            display: inline-flex;
+            align-items: center;
             padding: 2px 5px;
             border: 1px solid rgba(214, 180, 93, 0.65);
             border-radius: 2px;
@@ -612,7 +619,7 @@
             color: #dbc37e;
             font-size: 10px;
             line-height: 1.2;
-            pointer-events: none;
+            white-space: nowrap;
         }
         /* 筛选按钮激活状态 */
         .sort-btn.active-filter {
@@ -1701,6 +1708,15 @@
         let currentUVChannels = [];
         let modelUVMetadata = new Map();
         let uvMetadataSaveTimer = null;
+        const UV_METADATA_AUTO_DETECT_LIMIT = 300;
+        let uvMetadataQueue = [];
+        let uvMetadataQueuedKeys = new Set();
+        let uvMetadataFailedKeys = new Set();
+        let uvMetadataLoader = null;
+        let isUVMetadataProcessing = false;
+        let uvMetadataDetectionGeneration = 0;
+        let uvMetadataProcessTimer = null;
+        let uvSearchRefreshTimer = null;
         let previewUVGeometries = new Map();
         async function loadFavoritesData() {
             if (isElectron) {
@@ -1809,7 +1825,9 @@
             if (!metadata) {
                 if (item) {
                     delete item.uvChannels;
-                    item.uvMetadataStatus = 'unknown';
+                    if (item.uvMetadataStatus !== 'queued' && item.uvMetadataStatus !== 'loading') {
+                        item.uvMetadataStatus = 'unknown';
+                    }
                 }
                 return null;
             }
@@ -1842,8 +1860,179 @@
         }
 
         function getItemUVChannels(item) {
+            if (item?.uvMetadataStatus === 'detected' && Array.isArray(item.uvChannels)) {
+                return item.uvChannels;
+            }
             const metadata = hydrateItemUVMetadata(item);
             return metadata ? metadata.channels : null;
+        }
+
+        function isUVMetadataSearchQuery(query) {
+            return String(query || '').trim().toLowerCase().split(/\s+/).some(term => /^uv\d*$/.test(term));
+        }
+
+        function doesItemMatchSearch(item, query) {
+            const terms = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+            if (terms.length === 0) return true;
+            const channels = getItemUVChannels(item) || [];
+            const searchableText = [
+                item?.name || '',
+                ...channels.flatMap(channel => [channel.name || '', channel.label || ''])
+            ].join(' ').toLowerCase();
+            return terms.every(term => searchableText.includes(term));
+        }
+
+        function getUVMetadataDetectionKey(item) {
+            const metadataKey = getUVMetadataKey(item);
+            return metadataKey ? `${metadataKey}::${Math.floor(getItemMTime(item))}` : '';
+        }
+
+        function hasPendingUVMetadataDetection() {
+            return isUVMetadataProcessing || uvMetadataQueue.length > 0;
+        }
+
+        function resetUVMetadataDetectionQueue() {
+            uvMetadataDetectionGeneration++;
+            uvMetadataQueue = [];
+            uvMetadataQueuedKeys.clear();
+            uvMetadataFailedKeys.clear();
+            if (uvMetadataProcessTimer) clearTimeout(uvMetadataProcessTimer);
+            uvMetadataProcessTimer = null;
+        }
+
+        function scheduleUVMetadataQueueProcessing(delay = 0) {
+            if (isUVMetadataProcessing || uvMetadataProcessTimer) return;
+            uvMetadataProcessTimer = setTimeout(() => {
+                uvMetadataProcessTimer = null;
+                processUVMetadataQueue();
+            }, delay);
+        }
+
+        function queueUVMetadataDetection(item, priority = false) {
+            const detectionKey = getUVMetadataDetectionKey(item);
+            if (!detectionKey || item?.uvMetadataStatus === 'detected') return false;
+            if (uvMetadataQueuedKeys.has(detectionKey) || uvMetadataFailedKeys.has(detectionKey)) return false;
+
+            item.uvMetadataStatus = 'queued';
+            uvMetadataQueuedKeys.add(detectionKey);
+            const entry = { item, detectionKey, generation: uvMetadataDetectionGeneration };
+            if (priority) uvMetadataQueue.unshift(entry);
+            else uvMetadataQueue.push(entry);
+            scheduleUVMetadataQueueProcessing();
+            return true;
+        }
+
+        function queueUVMetadataDetectionForItems(items, detectAll = false) {
+            const candidates = detectAll ? items : items.slice(0, UV_METADATA_AUTO_DETECT_LIMIT);
+            candidates.forEach(item => queueUVMetadataDetection(item, detectAll));
+        }
+
+        function disposeUVMetadataModel(model) {
+            if (!model || typeof model.traverse !== 'function') return;
+            model.traverse(child => {
+                if (!child.isMesh) return;
+                if (child.geometry && typeof child.geometry.dispose === 'function') child.geometry.dispose();
+                const materials = Array.isArray(child.material) ? child.material : [child.material];
+                materials.filter(Boolean).forEach(material => {
+                    Object.values(material).forEach(value => {
+                        if (value?.isTexture && typeof value.dispose === 'function') value.dispose();
+                    });
+                    if (typeof material.dispose === 'function') material.dispose();
+                });
+            });
+        }
+
+        function scheduleUVSearchResultsRefresh() {
+            if (uvSearchRefreshTimer) return;
+            uvSearchRefreshTimer = setTimeout(() => {
+                uvSearchRefreshTimer = null;
+                const query = document.getElementById('search-input')?.value || '';
+                if (currentSelectedIndex >= 0 && hasPendingUVMetadataDetection()) return;
+                if (isUVMetadataSearchQuery(query)) renderFileList();
+            }, 180);
+        }
+
+        async function processUVMetadataQueue() {
+            if (isUVMetadataProcessing) return;
+
+            let entry = null;
+            while (uvMetadataQueue.length > 0 && !entry) {
+                const candidate = uvMetadataQueue.shift();
+                if (candidate.generation !== uvMetadataDetectionGeneration || candidate.item?.uvMetadataStatus === 'detected') {
+                    uvMetadataQueuedKeys.delete(candidate.detectionKey);
+                    continue;
+                }
+                entry = candidate;
+            }
+            if (!entry) {
+                if (isUVMetadataSearchQuery(document.getElementById('search-input')?.value || '')) {
+                    scheduleUVSearchResultsRefresh();
+                }
+                return;
+            }
+
+            const { item, detectionKey, generation } = entry;
+            isUVMetadataProcessing = true;
+            item.uvMetadataStatus = 'loading';
+
+            let finalPath = item.fullPath;
+            if (!finalPath && isElectron && currentBasePath) finalPath = path.join(currentBasePath, item.relativePath);
+
+            let url = '';
+            try {
+                url = isElectron
+                    ? await getLocalFileLoadUrl(finalPath)
+                    : (webFileMap.get(item.relativePath) ? URL.createObjectURL(webFileMap.get(item.relativePath)) : '');
+            } catch (error) {
+                console.error('创建 UV 元数据加载 URL 失败:', error);
+            }
+
+            let settled = false;
+            const finish = (failed = false) => {
+                if (settled) return;
+                settled = true;
+                if (!isElectron && url) URL.revokeObjectURL(url);
+                if (failed && generation === uvMetadataDetectionGeneration) {
+                    item.uvMetadataStatus = 'failed';
+                    uvMetadataFailedKeys.add(detectionKey);
+                }
+                uvMetadataQueuedKeys.delete(detectionKey);
+                isUVMetadataProcessing = false;
+                scheduleUVMetadataQueueProcessing(10);
+            };
+
+            if (!url) {
+                finish(true);
+                return;
+            }
+
+            const timer = setTimeout(() => finish(true), 60000);
+            if (!uvMetadataLoader) uvMetadataLoader = new THREE.FBXLoader();
+            try {
+                uvMetadataLoader.load(url, model => {
+                    clearTimeout(timer);
+                    if (settled) {
+                        disposeUVMetadataModel(model);
+                        return;
+                    }
+                    try {
+                        if (generation === uvMetadataDetectionGeneration) {
+                            updateFileUVMetadata(item, collectModelUVChannels(model));
+                        }
+                    } finally {
+                        disposeUVMetadataModel(model);
+                        finish(false);
+                    }
+                }, undefined, error => {
+                    clearTimeout(timer);
+                    console.error('识别 UV 通道失败:', item.name, error);
+                    finish(true);
+                });
+            } catch (error) {
+                clearTimeout(timer);
+                console.error('识别 UV 通道失败:', item.name, error);
+                finish(true);
+            }
         }
         let isFavFilterOnly = false; // 是否只显示收藏
 
@@ -2359,12 +2548,14 @@
         function renderFileList() {
             const listEl = document.getElementById('file-list');
             const gridEl = document.getElementById('file-grid');
-            const searchVal = document.getElementById('search-input').value.toLowerCase();
+            const searchVal = document.getElementById('search-input').value.trim().toLowerCase();
+            const isUVSearch = isUVMetadataSearchQuery(searchVal);
+            if (!isGridView || isUVSearch) queueUVMetadataDetectionForItems(allFilesData, isUVSearch);
             listEl.innerHTML = ''; gridEl.innerHTML = '';
             resetThumbnailObserver();
             
             // 1. 先过滤搜索词
-            let filtered = allFilesData.filter(item => item.name.toLowerCase().includes(searchVal));
+            let filtered = allFilesData.filter(item => doesItemMatchSearch(item, searchVal));
             // 🟢 2. 处理收藏筛选
             if (isFavFilterOnly) {
                 filtered = filtered.filter(item => favoriteSet.has(item.relativePath));
@@ -2398,8 +2589,9 @@
             currentSelectedIndex = -1;
             thumbQueue = [];
             if (filtered.length === 0) {
-                listEl.innerHTML = `<div style="padding:15px; color:#666; text-align:center;">没有找到文件</div>`;
-                gridEl.innerHTML = `<div style="padding:15px; color:#666; text-align:center;">没有找到文件</div>`;
+                const emptyText = isUVSearch && hasPendingUVMetadataDetection() ? '正在识别 UV 通道…' : '没有找到文件';
+                listEl.innerHTML = `<div style="padding:15px; color:#777; text-align:center;">${emptyText}</div>`;
+                gridEl.innerHTML = `<div style="padding:15px; color:#777; text-align:center;">${emptyText}</div>`;
                 return;
             }
             const canAutoGenerateThumbnails = shouldAutoGenerateThumbnails(filtered.length);
@@ -2461,11 +2653,6 @@
                     img.dataset.thumbnailKey = thumbnailKey;
                     img.src = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MCIgaGVpZ2h0PSI1MCIgdmlld0JveD0iMCAwIDUwIDUwIj48dGV4dCB4PSI1MCUiIHk9IjUwJSIgZHk9Ii4zZW0iIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM1NTUiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjgiPkZCWDwvdGV4dD48L3N2Zz4=';
                     const nm = document.createElement('div'); nm.className='thumb-name'; nm.textContent = item.name; nm.title=item.name;
-                    const temporaryBadge = item.isTemporary ? document.createElement('div') : null;
-                    if (temporaryBadge) {
-                        temporaryBadge.className = 'grid-temporary-badge';
-                        temporaryBadge.textContent = '临时';
-                    }
                     const dragAffordance = document.createElement('div');
                     dragAffordance.className = 'item-drag-affordance';
                     dragAffordance.textContent = '拖到 Max';
@@ -2477,15 +2664,7 @@
                     actionBtn.title = '更多操作';
                     actionBtn.setAttribute('aria-label', `${item.name} 的更多操作`);
                     actionBtn.onclick = (event) => openItemActions(event, index, true);
-                    const gridBadgeHtml = renderUVBadge(item, 'grid');
-                    if (gridBadgeHtml) {
-                        const badgeTemplate = document.createElement('span');
-                        badgeTemplate.innerHTML = gridBadgeHtml;
-                        const gridBadge = badgeTemplate.firstElementChild;
-                        if (gridBadge) gi.appendChild(gridBadge);
-                    }
-                    
-                    if (temporaryBadge) gi.appendChild(temporaryBadge);
+                    syncGridBadges(gi, item);
                     gi.append(favBtn, img, nm, dragAffordance, actionBtn); // 把星星和显式操作入口也加进去
                     
                     gi.onclick = () => { 
@@ -2495,10 +2674,17 @@
                     };
                     attachFbxDrag(gi, item);
                     gridEl.appendChild(gi);
-                    if(thumbnailCache.has(thumbnailKey)) img.src = thumbnailCache.get(thumbnailKey);
+                    if(thumbnailCache.has(thumbnailKey)) {
+                        img.src = thumbnailCache.get(thumbnailKey);
+                        queueUVMetadataDetection(item);
+                    }
                     else if(canAutoGenerateThumbnails && isElectron) {
                         ipcRenderer.invoke('check-thumbnail', item.fullPath, item.date).then(res => {
-                            if(res) { img.src=res; thumbnailCache.set(thumbnailKey, res); }
+                            if(res) {
+                                img.src=res;
+                                thumbnailCache.set(thumbnailKey, res);
+                                queueUVMetadataDetection(item);
+                            }
                             else { queueThumbnailItem(item, 'thumb-'+index); }
                             if(index === filtered.length - 1) checkQueueStart();
                         });
@@ -2665,7 +2851,14 @@
         }
 
         function updateFileUVMetadata(item, channels) {
+            const wasVisible = currentDisplayList.includes(item);
             writeUVMetadataCacheEntry(item, channels);
+
+            const searchVal = document.getElementById('search-input')?.value || '';
+            if (!wasVisible && searchVal && doesItemMatchSearch(item, searchVal)) {
+                scheduleUVSearchResultsRefresh();
+                return;
+            }
 
             const index = currentDisplayList.indexOf(item);
             if (index < 0) return;
@@ -2681,17 +2874,7 @@
             }
             const gridItem = document.getElementById('file-grid')?.children[index];
             if (gridItem) {
-                gridItem.querySelectorAll('.grid-uv-badge, .thumb-name .uv-badge').forEach(el => el.remove());
-                const thumbName = gridItem.querySelector('.thumb-name');
-                if (thumbName) {
-                    thumbName.textContent = item.name;
-                    thumbName.title = item.name;
-                }
-                const gridBadgeHtml = renderUVBadge(item, 'grid');
-                const template = document.createElement('span');
-                template.innerHTML = gridBadgeHtml;
-                const badge = template.firstElementChild;
-                if (badge) gridItem.appendChild(badge);
+                syncGridBadges(gridItem, item);
             }
         }
 
@@ -2701,6 +2884,35 @@
             const second = channels.find(channel => getUVChannelOrder(channel.name) >= 2);
             const className = mode === 'grid' ? 'grid-uv-badge' : 'uv-badge';
             return `<span class="${className}">${second.label}${second.partial ? '*' : ''}</span>`;
+        }
+
+        function syncGridBadges(gridItem, item) {
+            if (!gridItem) return null;
+            let badgeGroup = gridItem.querySelector('.grid-badge-group');
+            if (!badgeGroup) {
+                badgeGroup = document.createElement('div');
+                badgeGroup.className = 'grid-badge-group';
+                gridItem.prepend(badgeGroup);
+            }
+            badgeGroup.innerHTML = '';
+
+            if (item.isTemporary) {
+                const temporaryBadge = document.createElement('span');
+                temporaryBadge.className = 'grid-temporary-badge';
+                temporaryBadge.textContent = '临时';
+                badgeGroup.appendChild(temporaryBadge);
+            }
+
+            const gridBadgeHtml = renderUVBadge(item, 'grid');
+            if (gridBadgeHtml) {
+                const template = document.createElement('span');
+                template.innerHTML = gridBadgeHtml;
+                const gridBadge = template.firstElementChild;
+                if (gridBadge) badgeGroup.appendChild(gridBadge);
+            }
+
+            if (!badgeGroup.childElementCount) badgeGroup.remove();
+            return badgeGroup.childElementCount ? badgeGroup : null;
         }
 
         function renderThumbnailPauseControls(totalCount) {
@@ -2757,7 +2969,11 @@
                     const target = entry.target;
                     thumbnailObserver.unobserve(target);
                     const item = currentDisplayList[Number(target.dataset.index)];
-                    if (!item || thumbnailCache.has(getThumbnailCacheKey(item))) return;
+                    if (!item) return;
+                    if (thumbnailCache.has(getThumbnailCacheKey(item))) {
+                        queueUVMetadataDetection(item);
+                        return;
+                    }
                     checkThumbnailCacheBeforeQueue(item, target.dataset.thumbId);
                 });
             }, { root: gridEl, rootMargin: '400px 0px', threshold: 0.01 });
@@ -2801,6 +3017,7 @@
                     imgEl.src = res;
                     imgEl.style.opacity = '1';
                     thumbnailCache.set(getThumbnailCacheKey(item), res);
+                    queueUVMetadataDetection(item);
                 } else {
                     queueThumbnailItem(item, id);
                     checkQueueStart();
@@ -2906,6 +3123,7 @@
                 try {
                     let hasMesh = false; 
                     obj.traverse(c => { if(c.isMesh) hasMesh = true; });
+                    updateFileUVMetadata(item, collectModelUVChannels(obj));
                     
                     if(hasMesh) {
                         // === 核心修改部分 ===
@@ -2996,6 +3214,7 @@
         }
 
         function handleWebFiles(files) {
+            resetUVMetadataDetectionQueue();
             allFilesData = []; webFileMap.clear(); let fbxCount = 0; let folderName = "WebUpload";
             if (files.length > 0 && files[0].webkitRelativePath) { folderName = files[0].webkitRelativePath.split('/')[0]; }
             Array.from(files).forEach(file => {
@@ -3084,6 +3303,7 @@
 
                 currentBasePath = result.path;
                 temporaryDroppedFbxItem = null;
+                resetUVMetadataDetectionQueue();
                 addToHistory(currentBasePath);
                 document.getElementById('dir-name').innerText = currentBasePath.split(path.sep).pop() || "Root";
                 document.getElementById('file-count').innerText = files.length;
