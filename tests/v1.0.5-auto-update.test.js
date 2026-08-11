@@ -15,6 +15,7 @@ const {
     getFriendlyUpdateError,
     isInstalledAutoUpdateBuild
 } = require(path.join(root, 'auto-update'));
+const { createUpdateLogger } = require(path.join(root, 'update-logger'));
 
 class FakeUpdater extends EventEmitter {
     constructor(options = {}) {
@@ -68,6 +69,24 @@ async function run() {
     assert.strictEqual(clampPercent(140), 100);
     assert.strictEqual(getFriendlyUpdateError(new Error('socket ECONNRESET')), '网络连接中断，请稍后重试');
     assert.strictEqual(getFriendlyUpdateError(new Error('sha512 checksum mismatch')), '安装包校验失败，请重新下载');
+
+    let packagedConsoleWrites = 0;
+    const packagedLogger = createUpdateLogger({
+        fs: {
+            mkdirSync: () => {},
+            existsSync: () => false,
+            appendFileSync: () => { throw Object.assign(new Error('broken pipe'), { code: 'EPIPE' }); }
+        },
+        logPath: 'D:\\logs\\update.log',
+        isPackaged: true,
+        consoleObject: {
+            log: () => { packagedConsoleWrites++; throw new Error('console should not be used'); },
+            warn: () => { packagedConsoleWrites++; throw new Error('console should not be used'); },
+            error: () => { packagedConsoleWrites++; throw new Error('console should not be used'); }
+        }
+    });
+    assert.doesNotThrow(() => packagedLogger.info('Update controller initialized'));
+    assert.strictEqual(packagedConsoleWrites, 0);
 
     const updater = new FakeUpdater();
     const statuses = [];
@@ -175,12 +194,14 @@ async function run() {
     assert.strictEqual(packageJson.build.nsis.artifactName, 'fbx-quick-viewer.Setup.${version}.${ext}');
     assert.strictEqual(packageJson.build.portable.artifactName, 'fbx-quick-viewer.${version}.${ext}');
     assert(packageJson.build.files.includes('auto-update.js'));
+    assert(packageJson.build.files.includes('update-logger.js'));
     assert(packageJson.build.files.includes('release-check.js'));
 
     assert(mainJs.includes("require('electron-updater')"));
     assert(mainJs.includes("ipcMain.handle('retry-update-download'"));
     assert(mainJs.includes("ipcMain.handle('install-downloaded-update'"));
-    assert(mainJs.includes("path.join(app.getPath('logs'), 'update.log')"));
+    assert(mainJs.includes("logPath: path.join(app.getPath('logs'), 'update.log')"));
+    assert(mainJs.includes('isPackaged: app.isPackaged'));
     assert(preloadJs.includes('onUpdateStatus(callback)'));
     assert(preloadJs.includes("'retry-update-download'"));
     assert(indexHtml.includes('id="update-download-status"'));

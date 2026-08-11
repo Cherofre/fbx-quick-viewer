@@ -1,5 +1,12 @@
 ## Active Decisions
 
+### Keep packaged updater diagnostics file-only
+
+- Status: active
+- Date: 2026-08-11
+- Decision: Write updater diagnostics to `update.log` in packaged builds without mirroring them to `console`; keep terminal mirroring only in development.
+- Reason: A GUI-packaged Electron process can have no live stdout/stderr pipe. Writing updater messages through `console.log` after that pipe closes raises an uncaught `EPIPE` and shows a main-process JavaScript error dialog.
+
 ### Retry update downloads and fall back to the full installer
 
 - Status: active

@@ -2,17 +2,20 @@
 
 - Last Updated: 2026-08-11
 - Branch: `fix/v1.0.8-update-download-retry`, created from the committed v1.0.8 update-check and search-clear work.
-- Worktree: The focused update-download retry, full-installer fallback, log, IPC, UI, and regression-test changes are verified and ready on the current branch; `dist/` remains ignored.
+- Worktree: The focused packaged-logger `EPIPE` fix and regression coverage are verified on top of the committed update-download hardening; `dist/` remains ignored.
 - Superpowers Phase: Not active for this release.
 - Superpowers Plan: None; existing plans describe earlier releases and features.
 - Goal: Make installed update downloads recover automatically from transient GitHub/CDN, proxy, and large-file connection failures.
-- Phase: Retry controller, manual retry, full-installer fallback, friendly errors, and persistent logging implemented and fully verified; the branch has not been merged, pushed, tagged, or published.
+- Phase: Retry controller, manual retry, full-installer fallback, friendly errors, and persistent logging are implemented and verified; packaged console output is disabled to prevent an uncaught `EPIPE` while development terminal logging remains available.
 - Result: The updater no longer fails permanently after one interrupted download. It retries non-blockingly after 5, 20, and 60 seconds, switches away from differential download after the first failure, supports immediate/manual retry, and records raw diagnostics while showing concise Chinese status text.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
 - External verification: The user's installed v1.0.6 reproduced both an API 403 and a later automatic-download failure. Direct checks confirmed v1.0.7 metadata, blockmap, full installer, redirects, and a 1 MB range request currently succeed; the intermittent failure is therefore treated as a recoverable network/CDN path issue rather than a missing Release asset.
 
 ## Verification Evidence
 
+- Screenshot reproduction identified an uncaught `EPIPE: broken pipe, write` at the updater logger's packaged `console.log` call in `dist/win-unpacked/resources/app.asar/main.js`.
+- Packaged-logger regression: the injected packaged logger tolerated a simulated `EPIPE` file-write failure without calling `console`; the complete `npm test` suite passed afterward.
+- Rebuilt `win-unpacked` smoke exited with code 0 under isolated user data, produced `logs/update.log`, and packaged `app.asar` contains `update-logger.js` with the packaged console guard.
 - v1.0.8 download hardening: `npm test` passed after the final logger and retry UI changes, including automatic retry, full-installer fallback, manual retry, and Electron smoke assertions.
 - `npm audit --audit-level=high` reports zero known vulnerabilities.
 - `npm run pack` succeeded; packaged `app.asar` reports version 1.0.8 and contains the retry policy, full-download fallback, and retry IPC.

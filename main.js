@@ -7,6 +7,7 @@ const { pathToFileURL } = require('url');
 const { findRelatedMeshPath } = require('./mesh-path');
 const { findOpenFbxPath } = require('./open-fbx');
 const { createAutoUpdateController } = require('./auto-update');
+const { createUpdateLogger } = require('./update-logger');
 const { compareVersions, fetchLatestRelease, normalizeVersion } = require('./release-check');
 
 let mainWindow;
@@ -39,42 +40,6 @@ function configureDevelopmentSessionPaths() {
 }
 
 configureDevelopmentSessionPaths();
-
-function createUpdateLogger() {
-    const logPath = path.join(app.getPath('logs'), 'update.log');
-    const maxLogBytes = 1024 * 1024;
-
-    function write(level, values) {
-        const message = values.map(value => {
-            if (value instanceof Error) return value.stack || value.message;
-            if (typeof value === 'string') return value;
-            try { return JSON.stringify(value); } catch (error) { return String(value); }
-        }).join(' ');
-        const line = `${new Date().toISOString()} [${level}] ${message}\n`;
-
-        try {
-            fs.mkdirSync(path.dirname(logPath), { recursive: true });
-            if (fs.existsSync(logPath) && fs.statSync(logPath).size > maxLogBytes) {
-                const oldLogPath = `${logPath}.old`;
-                if (fs.existsSync(oldLogPath)) fs.unlinkSync(oldLogPath);
-                fs.renameSync(logPath, oldLogPath);
-            }
-            fs.appendFileSync(logPath, line, 'utf8');
-        } catch (error) {
-            console.error('Failed to write update log:', error);
-        }
-
-        const consoleMethod = level === 'ERROR' ? 'error' : level === 'WARN' ? 'warn' : 'log';
-        console[consoleMethod](...values);
-    }
-
-    return {
-        info: (...values) => write('INFO', values),
-        warn: (...values) => write('WARN', values),
-        error: (...values) => write('ERROR', values),
-        debug: (...values) => write('DEBUG', values)
-    };
-}
 
 protocol.registerSchemesAsPrivileged([
     {
@@ -505,7 +470,11 @@ app.whenReady().then(() => {
     registerLocalFileProtocol();
     createWindow({ primary: true, initialFbxPath: initialProcessFbxPath });
     initialProcessFbxPath = '';
-    const updateLogger = createUpdateLogger();
+    const updateLogger = createUpdateLogger({
+        fs,
+        logPath: path.join(app.getPath('logs'), 'update.log'),
+        isPackaged: app.isPackaged
+    });
     updateLogger.info('Update controller initialized');
     autoUpdateController = createAutoUpdateController({
         app,

@@ -29,6 +29,7 @@
     "files": [
       "main.js",
       "auto-update.js",
+      "update-logger.js",
       "release-check.js",
       "mesh-path.js",
       "open-fbx.js",
