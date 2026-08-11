@@ -1,18 +1,23 @@
 ## Current Snapshot
 
 - Last Updated: 2026-08-11
-- Branch: `release/v1.0.7`, created from the verified UV2 fix branch.
-- Worktree: Clean after the v1.0.7 release-candidate commit; `dist/` remains ignored.
+- Branch: `master`; `release/v1.0.7` and tag `1.0.7` are published remotely.
+- Worktree: Clean immediately after publishing v1.0.7; `dist/` remains ignored.
 - Superpowers Phase: Not active for this release.
 - Superpowers Plan: None; existing plans describe earlier releases and features.
-- Goal: Prepare a fully verified v1.0.7 release candidate for the accepted UV2, search, badge-layout, and development-startup fixes.
-- Phase: Local v1.0.7 release candidate built, verified, and committed; awaiting explicit approval for merge/tag/publish.
+- Goal: Publish and verify v1.0.7 for the accepted UV2, search, badge-layout, and development-startup fixes.
+- Phase: v1.0.7 is merged, tagged, pushed, and published; the real installed v1.0.6-to-v1.0.7 update remains a post-release manual check.
 - Result: List view detects UV metadata in a bounded background queue, grid view reuses thumbnail parsing and only falls back to separate detection for cached thumbnails, `uv2` searches both filenames and UV channel metadata, and grid badges share a stable horizontal group. Unpackaged development runs now use a separate Chromium profile so they can run beside an installed copy without cache-access or single-instance conflicts.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
-- External verification: The user reported another computer had already updated to v1.0.6, confirming the live update feed and version transition. Install-directory and data preservation were not separately audited. The UV2 fix has been checked locally with a real production model and still awaits the user's production-folder validation.
+- External verification: The user reported another computer had already updated to v1.0.6, confirming the live update feed and an earlier version transition. The v1.0.7 Release feed is live and exposes all updater assets; preservation of a non-default install directory and existing data still awaits a real v1.0.6-to-v1.0.7 update check.
 
 ## Verification Evidence
 
+- Release tag `1.0.7` is annotated and resolves to commit `2879e49` (`docs: record v1.0.7 release candidate`).
+- `master`, `release/v1.0.7`, and tag `1.0.7` were pushed to `Cherofre/fbx-quick-viewer`; both remote branches pointed to `2879e49` at publication time.
+- GitHub Release: `https://github.com/Cherofre/fbx-quick-viewer/releases/tag/1.0.7` (published, not draft or prerelease).
+- GitHub latest-release API returns `1.0.7`.
+- All four remote assets are present; their file sizes and GitHub SHA-256 digests exactly match the local installer, portable executable, `latest.yml`, and installer blockmap.
 - v1.0.7 `npm test`: all suites passed, including UV2 discovery/search, development profile isolation, legacy regressions, multi-window creation, and Electron smoke.
 - `npm audit --audit-level=high`: zero known vulnerabilities after refreshing `fast-uri` to 3.1.5, `js-yaml` to 4.3.1, and `undici` to 7.29.0.
 - `npm run dist`: produced the v1.0.7 NSIS installer, portable executable, `latest.yml`, and installer blockmap.
@@ -85,7 +90,7 @@
 ## Risks
 
 - Normal list browsing automatically inspects at most the first 300 uncached models; an explicit UV search queues remaining unknown models and may populate results progressively on very large folders.
-- v1.0.7 is not yet merged, tagged, pushed, or published.
+- The real installed v1.0.6-to-v1.0.7 background download, restart installation, non-default install-directory reuse, and data preservation path still needs a post-release manual check.
 - The installer, portable executable, and unpacked executable remain unsigned.
 - The first development launch after this change uses a new `fbx-quick-viewer-dev` Chromium profile and may show first-run preferences once; the installed application's profile remains unchanged.
 - Final installed-package checks remain for current-window/new-window Explorer opens and the window-restore black-frame mitigation.

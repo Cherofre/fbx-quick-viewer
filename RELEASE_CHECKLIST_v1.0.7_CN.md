@@ -30,21 +30,21 @@
 
 - [x] 检查 `git diff --check`、`git status` 和最终差异，确认没有缓存、日志、`dist` 或 `FBX_Data` 被纳入提交。
 - [x] 将发布候选提交到 `release/v1.0.7`：`30f0ed9`。
-- [ ] 用户确认后将 `release/v1.0.7` 合并到稳定分支 `master`。
-- [ ] 在合并后的发布提交创建 annotated tag `1.0.7`。
-- [ ] 推送 `master`、release 分支和 tag。
+- [x] 用户确认后将 `release/v1.0.7` 快进合并到稳定分支 `master`，tag 目标提交为 `2879e49`。
+- [x] 在合并后的发布提交创建 annotated tag `1.0.7`。
+- [x] 推送 `master`、release 分支和 tag。
 
 ## GitHub Release
 
-- [ ] 创建 Release，tag 为 `1.0.7`，标题为 `v1.0.7`。
-- [ ] 正文使用 `RELEASE_NOTES_v1.0.7_CN.md`。
-- [ ] 上传安装版、便携版、`latest.yml` 和安装版 blockmap。
-- [ ] 核对四个附件的文件大小和 SHA-256。
+- [x] 创建 Release，tag 为 `1.0.7`，标题为 `v1.0.7`：`https://github.com/Cherofre/fbx-quick-viewer/releases/tag/1.0.7`。
+- [x] 正文使用 `RELEASE_NOTES_v1.0.7_CN.md`。
+- [x] 上传安装版、便携版、`latest.yml` 和安装版 blockmap。
+- [x] 核对四个附件的文件大小和 SHA-256，均与本地一致。
 
 ## 发布后验证
 
-- [ ] GitHub latest-release API 返回 `1.0.7`。
+- [x] GitHub latest-release API 返回 `1.0.7`。
 - [ ] 已安装的 1.0.6 在后台发现并下载 1.0.7，下载进度不阻塞当前操作。
 - [ ] 1.0.6 重启安装后覆盖原目录、保留原数据并启动为 1.0.7。
-- [ ] 远程附件摘要与本地 SHA-256 逐项一致。
-- [ ] 将最终提交、tag、Release URL 和远程摘要记录到 `PROJECT_STATUS.md`。
+- [x] 远程附件摘要与本地 SHA-256 逐项一致。
+- [x] 将最终提交、tag、Release URL 和远程摘要记录到 `PROJECT_STATUS.md`。
