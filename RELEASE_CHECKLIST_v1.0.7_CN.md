@@ -29,7 +29,7 @@
 ## Git 收口
 
 - [x] 检查 `git diff --check`、`git status` 和最终差异，确认没有缓存、日志、`dist` 或 `FBX_Data` 被纳入提交。
-- [ ] 将发布候选提交到 `release/v1.0.7`。
+- [x] 将发布候选提交到 `release/v1.0.7`：`30f0ed9`。
 - [ ] 用户确认后将 `release/v1.0.7` 合并到稳定分支 `master`。
 - [ ] 在合并后的发布提交创建 annotated tag `1.0.7`。
 - [ ] 推送 `master`、release 分支和 tag。

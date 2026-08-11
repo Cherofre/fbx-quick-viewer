@@ -2,11 +2,11 @@
 
 - Last Updated: 2026-08-11
 - Branch: `release/v1.0.7`, created from the verified UV2 fix branch.
-- Worktree: Contains the completed v1.0.7 release-candidate metadata and ledger changes; `dist/` remains ignored.
+- Worktree: Clean after the v1.0.7 release-candidate commit; `dist/` remains ignored.
 - Superpowers Phase: Not active for this release.
 - Superpowers Plan: None; existing plans describe earlier releases and features.
 - Goal: Prepare a fully verified v1.0.7 release candidate for the accepted UV2, search, badge-layout, and development-startup fixes.
-- Phase: Local v1.0.7 release candidate built and verified; awaiting release-candidate commit and explicit approval for merge/tag/publish.
+- Phase: Local v1.0.7 release candidate built, verified, and committed; awaiting explicit approval for merge/tag/publish.
 - Result: List view detects UV metadata in a bounded background queue, grid view reuses thumbnail parsing and only falls back to separate detection for cached thumbnails, `uv2` searches both filenames and UV channel metadata, and grid badges share a stable horizontal group. Unpackaged development runs now use a separate Chromium profile so they can run beside an installed copy without cache-access or single-instance conflicts.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
 - External verification: The user reported another computer had already updated to v1.0.6, confirming the live update feed and version transition. Install-directory and data preservation were not separately audited. The UV2 fix has been checked locally with a real production model and still awaits the user's production-folder validation.
@@ -24,6 +24,7 @@
 - Portable SHA-256: `70B8E581FD0DBE0761C975612FD5B466A22A065A73F99F37B57D377764C426EF`.
 - `latest.yml` SHA-256: `58D1FD04C8164F618CEDED8129C4FFE9226CD76FDFB5CB0261BC9482B44C976C`.
 - Installer blockmap SHA-256: `CC367ECE4877B4E2CEBAA65F52A006B5A24466C8528B776ECC42F78D5B458498`.
+- Release-candidate commit: `30f0ed9` (`release: prepare v1.0.7`).
 - `npm test` passed on 2026-08-11, including the new UV metadata discovery regression and Electron smoke assertions for UV2 search plus separate temporary/UV2 badges.
 - With the installed v1.0.6 process still running, `FBX_QUICK_VIEWER_SMOKE=1 npm start` launched the development build successfully with no Chromium cache `0x5` errors and completed its smoke check.
 - `npm run pack` passed after development profile isolation; packaged builds retain their normal user-data and session-data paths.
