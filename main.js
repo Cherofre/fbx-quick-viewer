@@ -40,6 +40,42 @@ function configureDevelopmentSessionPaths() {
 
 configureDevelopmentSessionPaths();
 
+function createUpdateLogger() {
+    const logPath = path.join(app.getPath('logs'), 'update.log');
+    const maxLogBytes = 1024 * 1024;
+
+    function write(level, values) {
+        const message = values.map(value => {
+            if (value instanceof Error) return value.stack || value.message;
+            if (typeof value === 'string') return value;
+            try { return JSON.stringify(value); } catch (error) { return String(value); }
+        }).join(' ');
+        const line = `${new Date().toISOString()} [${level}] ${message}\n`;
+
+        try {
+            fs.mkdirSync(path.dirname(logPath), { recursive: true });
+            if (fs.existsSync(logPath) && fs.statSync(logPath).size > maxLogBytes) {
+                const oldLogPath = `${logPath}.old`;
+                if (fs.existsSync(oldLogPath)) fs.unlinkSync(oldLogPath);
+                fs.renameSync(logPath, oldLogPath);
+            }
+            fs.appendFileSync(logPath, line, 'utf8');
+        } catch (error) {
+            console.error('Failed to write update log:', error);
+        }
+
+        const consoleMethod = level === 'ERROR' ? 'error' : level === 'WARN' ? 'warn' : 'log';
+        console[consoleMethod](...values);
+    }
+
+    return {
+        info: (...values) => write('INFO', values),
+        warn: (...values) => write('WARN', values),
+        error: (...values) => write('ERROR', values),
+        debug: (...values) => write('DEBUG', values)
+    };
+}
+
 protocol.registerSchemesAsPrivileged([
     {
         scheme: LOCAL_FILE_SCHEME,
@@ -355,6 +391,43 @@ function runSmokeAssertions(targetWindow) {
             smokeGeometry.dispose();
             smokeMaterial.dispose();
 
+            if (typeof handleAutoUpdateStatus !== 'function' || typeof renderUpdateDownloadStatus !== 'function') {
+                return { ok: false, reason: 'update status UI helpers are not available' };
+            }
+            latestUpdateResult = {
+                updateAvailable: true,
+                latestVersion: '9.9.9',
+                autoUpdateSupported: true,
+                releaseUrl: 'https://github.com/Cherofre/fbx-quick-viewer/releases/tag/9.9.9'
+            };
+            handleAutoUpdateStatus({
+                supported: true,
+                status: 'retrying',
+                version: '9.9.9',
+                attempt: 1,
+                maxAttempts: 4,
+                retryInMs: 5000,
+                error: '网络连接中断，请稍后重试'
+            });
+            if (document.getElementById('update-download-title')?.textContent !== '下载中断，正在自动重试'
+                || document.getElementById('update-status-action-btn')?.textContent !== '立即重试') {
+                return { ok: false, reason: 'update retrying status was not rendered correctly' };
+            }
+            handleAutoUpdateStatus({
+                supported: true,
+                status: 'error',
+                attempt: 4,
+                maxAttempts: 4,
+                retryInMs: 0,
+                error: '网络连接中断，请稍后重试'
+            });
+            if (document.getElementById('update-download-title')?.textContent !== '自动下载失败'
+                || document.getElementById('update-status-action-btn')?.textContent !== '重试下载') {
+                return { ok: false, reason: 'update exhausted-error status was not rendered correctly' };
+            }
+            handleAutoUpdateStatus({ supported: true, status: 'idle', percent: 0, error: '' });
+            latestUpdateResult = null;
+
             if (smokeFile) {
                 localStorage.setItem('fbx_first_run_setup_v1', '1');
                 const opened = await window.electronAPI.invoke('open-fbx-in-new-window', smokeFile);
@@ -432,11 +505,14 @@ app.whenReady().then(() => {
     registerLocalFileProtocol();
     createWindow({ primary: true, initialFbxPath: initialProcessFbxPath });
     initialProcessFbxPath = '';
+    const updateLogger = createUpdateLogger();
+    updateLogger.info('Update controller initialized');
     autoUpdateController = createAutoUpdateController({
         app,
         autoUpdater,
         onStatus: sendAutoUpdateStatus,
-        saveBeforeInstall: saveWindowState
+        saveBeforeInstall: saveWindowState,
+        logger: updateLogger
     });
     autoUpdateController.setup();
 });
@@ -1102,6 +1178,11 @@ ipcMain.handle('get-update-state', event => {
         return { supported: false, status: 'unsupported' };
     }
     return autoUpdateController.getState();
+});
+
+ipcMain.handle('retry-update-download', async event => {
+    if (!isTrustedSender(event) || !autoUpdateController) return false;
+    return autoUpdateController.retryDownload();
 });
 
 ipcMain.handle('install-downloaded-update', event => {

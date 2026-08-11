@@ -1,14 +1,15 @@
 ## Now
 
-- [x] Preserve committed v1.0.8 update-check fallback commit `2242095` as the base of the UI branch.
-- [x] Add an inline search clear button that is hidden when empty and keeps the field height stable.
-- [x] Clear the query, refresh results, and restore input focus when the action is used.
-- [x] Run targeted and full automated tests, then visually inspect empty, typed, hover, and focus states.
-- [x] Review and commit the search-clear change; do not merge, push, tag, or publish without explicit approval.
+- [x] Confirm the v1.0.7 Release assets and Range requests are currently reachable, indicating a transient large-download failure.
+- [x] Add non-blocking retries at 5, 20, and 60 seconds and force full-installer download after the first failed differential attempt.
+- [x] Add friendly failure categories, persistent `update.log`, manual/immediate retry IPC, and retrying/error UI actions.
+- [x] Add controller regression coverage for successful download, automatic retry, full-download fallback, and manual retry.
+- [x] Run the complete suite, audit, package inspection, and packaged smoke; visually verify retrying and exhausted-error states.
+- [x] Review and commit the download hardening; do not merge, push, tag, or publish without explicit approval.
 
 ## Handoff Notes
 
-- Start here: Review the local search-clear commit on `feature/v1.0.8-search-clear`; wait for explicit approval before merging or publishing.
-- Do not redo: The v1.0.8 update-check diagnosis, fallback implementation, live check, tests, audit, packaging inspection, and packaged smoke remain complete in base commit `2242095`.
-- Verify next: When preparing v1.0.8, keep the update-check hotfix and search-clear commit together and repeat the final package smoke.
-- Do not claim: The search-clear change is not yet merged, pushed, or published.
+- Start here: Review the completed `fix/v1.0.8-update-download-retry` branch and wait for explicit approval before merging or publishing.
+- Do not redo: API 403 fallback commit `2242095`, search-clear commit `e740e5b`, full test/audit/package/smoke verification, live Release endpoint checks, and update UI visual checks are complete.
+- Verify next: Before publishing v1.0.8, run the final `npm run dist` release build and test one installed update path on a machine that can reach the published assets.
+- Do not claim: No independent mirror/CDN has been configured, and the already-published v1.0.6/v1.0.7 binaries cannot receive these fixes until they successfully update once or v1.0.8 is installed manually.

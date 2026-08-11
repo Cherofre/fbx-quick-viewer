@@ -1045,7 +1045,7 @@
         <div id="update-progress-track" aria-hidden="true"><div id="update-progress-bar"></div></div>
         <div class="update-download-actions">
             <button id="update-status-details-btn" type="button" onclick="showCurrentUpdateDetails()">查看说明</button>
-            <button id="update-status-action-btn" class="primary" type="button" onclick="handleUpdatePrimaryAction()" style="display:none">重启安装</button>
+            <button id="update-status-action-btn" class="primary" type="button" onclick="handleUpdateStatusAction()" style="display:none">重启安装</button>
         </div>
     </div>
 
@@ -2121,7 +2121,7 @@
                 panel.classList.remove('show');
                 return;
             }
-            if (updateStatusDismissed && status !== 'downloaded' && status !== 'error') {
+            if (updateStatusDismissed && status !== 'downloaded' && status !== 'error' && status !== 'retrying') {
                 panel.classList.remove('show');
                 return;
             }
@@ -2143,9 +2143,23 @@
             } else if (status === 'error') {
                 updateStatusDismissed = false;
                 title.textContent = '自动下载失败';
-                detail.textContent = '可以继续使用软件，或改为打开发布页手动下载。';
+                const attempts = Number(latestUpdateStatus.attempt) || 0;
+                const attemptSummary = attempts > 0 ? `，已尝试 ${attempts} 次` : '';
+                detail.textContent = `${latestUpdateStatus.error || '下载连接失败'}${attemptSummary}。可以继续使用软件。`;
                 progressTrack.style.display = 'none';
-                actionButton.textContent = '打开下载页';
+                actionButton.textContent = '重试下载';
+                actionButton.style.display = '';
+            } else if (status === 'retrying') {
+                updateStatusDismissed = false;
+                const retrySeconds = Math.max(1, Math.ceil((Number(latestUpdateStatus.retryInMs) || 0) / 1000));
+                const nextAttempt = Math.min(
+                    (Number(latestUpdateStatus.attempt) || 0) + 1,
+                    Number(latestUpdateStatus.maxAttempts) || 1
+                );
+                title.textContent = '下载中断，正在自动重试';
+                detail.textContent = `${retrySeconds} 秒后进行第 ${nextAttempt} 次尝试，并改用完整安装包下载。`;
+                progressTrack.style.display = 'none';
+                actionButton.textContent = '立即重试';
                 actionButton.style.display = '';
             } else if (status === 'checking') {
                 title.textContent = '正在准备后台下载';
@@ -2204,6 +2218,21 @@
             if (!isElectron) return;
             const started = await ipcRenderer.invoke('install-downloaded-update');
             if (!started) showToast('更新尚未下载完成', 'error');
+        }
+
+        async function retryUpdateDownload() {
+            if (!isElectron) return;
+            updateStatusDismissed = false;
+            const started = await ipcRenderer.invoke('retry-update-download');
+            if (!started) showToast('暂时无法重新下载，请稍后再试', 'error');
+        }
+
+        async function handleUpdateStatusAction() {
+            if (latestUpdateStatus.status === 'error' || latestUpdateStatus.status === 'retrying') {
+                await retryUpdateDownload();
+                return;
+            }
+            await handleUpdatePrimaryAction();
         }
 
         async function handleUpdatePrimaryAction() {

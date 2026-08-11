@@ -12,13 +12,16 @@ const installerNsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 
 const {
     clampPercent,
     createAutoUpdateController,
+    getFriendlyUpdateError,
     isInstalledAutoUpdateBuild
 } = require(path.join(root, 'auto-update'));
 
 class FakeUpdater extends EventEmitter {
-    constructor() {
+    constructor(options = {}) {
         super();
         this.checkCount = 0;
+        this.downloadCount = 0;
+        this.failDownloads = Number(options.failDownloads) || 0;
         this.installArgs = null;
     }
 
@@ -26,6 +29,17 @@ class FakeUpdater extends EventEmitter {
         this.checkCount++;
         this.emit('checking-for-update');
         this.emit('update-available', { version: '1.0.6' });
+        return { updateInfo: { version: '1.0.6' }, downloadPromise: null };
+    }
+
+    async downloadUpdate() {
+        this.downloadCount++;
+        if (this.failDownloads > 0) {
+            this.failDownloads--;
+            const error = new Error('socket ECONNRESET');
+            this.emit('error', error);
+            throw error;
+        }
         this.emit('download-progress', {
             percent: 37.5,
             transferred: 375,
@@ -33,12 +47,16 @@ class FakeUpdater extends EventEmitter {
             bytesPerSecond: 125
         });
         this.emit('update-downloaded', { version: '1.0.6' });
-        return { downloadPromise: Promise.resolve(['update.exe']) };
+        return ['update.exe'];
     }
 
     quitAndInstall(...args) {
         this.installArgs = args;
     }
+}
+
+function flush() {
+    return new Promise(resolve => setImmediate(resolve));
 }
 
 async function run() {
@@ -48,6 +66,8 @@ async function run() {
     assert.strictEqual(clampPercent(-4), 0);
     assert.strictEqual(clampPercent(40.5), 40.5);
     assert.strictEqual(clampPercent(140), 100);
+    assert.strictEqual(getFriendlyUpdateError(new Error('socket ECONNRESET')), '网络连接中断，请稍后重试');
+    assert.strictEqual(getFriendlyUpdateError(new Error('sha512 checksum mismatch')), '安装包校验失败，请重新下载');
 
     const updater = new FakeUpdater();
     const statuses = [];
@@ -65,15 +85,17 @@ async function run() {
     });
 
     controller.setup();
-    assert.strictEqual(updater.autoDownload, true);
+    assert.strictEqual(updater.autoDownload, false);
     assert.strictEqual(updater.autoInstallOnAppQuit, false);
     assert.strictEqual(updater.disableWebInstaller, true);
 
     const result = await controller.checkForUpdates();
+    await flush();
     assert.strictEqual(updater.checkCount, 1);
-    assert.strictEqual(result.state.status, 'downloaded');
-    assert.strictEqual(result.state.version, '1.0.6');
-    assert.strictEqual(result.state.percent, 100);
+    assert.strictEqual(updater.downloadCount, 1);
+    assert.strictEqual(controller.getState().status, 'downloaded');
+    assert.strictEqual(controller.getState().version, '1.0.6');
+    assert.strictEqual(controller.getState().percent, 100);
     assert(statuses.some(status => status.status === 'downloading' && status.percent === 37.5));
 
     assert.strictEqual(controller.installDownloadedUpdate(), true);
@@ -82,6 +104,51 @@ async function run() {
     assert.strictEqual(scheduled[0].delay, 150);
     scheduled[0].callback();
     assert.deepStrictEqual(updater.installArgs, [true, true]);
+
+    const retryUpdater = new FakeUpdater({ failDownloads: 1 });
+    const retryTasks = [];
+    const retryController = createAutoUpdateController({
+        app: { isPackaged: true },
+        autoUpdater: retryUpdater,
+        env: {},
+        platform: 'win32',
+        retryDelays: [25],
+        schedule: (callback, delay) => {
+            const task = { callback, delay };
+            retryTasks.push(task);
+            return task;
+        },
+        cancelSchedule: () => {},
+        logger: null
+    });
+    await retryController.checkForUpdates();
+    await flush();
+    assert.strictEqual(retryController.getState().status, 'retrying');
+    assert.strictEqual(retryController.getState().retryInMs, 25);
+    assert.strictEqual(retryTasks.length, 1);
+    retryTasks[0].callback();
+    await flush();
+    assert.strictEqual(retryUpdater.downloadCount, 2);
+    assert.strictEqual(retryUpdater.disableDifferentialDownload, true);
+    assert.strictEqual(retryController.getState().status, 'downloaded');
+
+    const manualUpdater = new FakeUpdater({ failDownloads: 1 });
+    const manualController = createAutoUpdateController({
+        app: { isPackaged: true },
+        autoUpdater: manualUpdater,
+        env: {},
+        platform: 'win32',
+        retryDelays: [],
+        logger: null
+    });
+    await manualController.checkForUpdates();
+    await flush();
+    assert.strictEqual(manualController.getState().status, 'error');
+    manualUpdater.failDownloads = 0;
+    assert.strictEqual(await manualController.retryDownload(), true);
+    await flush();
+    assert.strictEqual(manualUpdater.disableDifferentialDownload, true);
+    assert.strictEqual(manualController.getState().status, 'downloaded');
 
     const portableUpdater = new FakeUpdater();
     const portableController = createAutoUpdateController({
@@ -111,10 +178,15 @@ async function run() {
     assert(packageJson.build.files.includes('release-check.js'));
 
     assert(mainJs.includes("require('electron-updater')"));
+    assert(mainJs.includes("ipcMain.handle('retry-update-download'"));
     assert(mainJs.includes("ipcMain.handle('install-downloaded-update'"));
+    assert(mainJs.includes("path.join(app.getPath('logs'), 'update.log')"));
     assert(preloadJs.includes('onUpdateStatus(callback)'));
+    assert(preloadJs.includes("'retry-update-download'"));
     assert(indexHtml.includes('id="update-download-status"'));
     assert(indexHtml.includes('正在后台下载'));
+    assert(indexHtml.includes('下载中断，正在自动重试'));
+    assert(indexHtml.includes('重试下载'));
     assert(indexHtml.includes("dialog.show();"));
     assert(!indexHtml.includes("document.getElementById('update-dialog').showModal()"));
     assert(installerNsh.includes('${if} ${isUpdated}'));

@@ -1,18 +1,24 @@
 ## Current Snapshot
 
 - Last Updated: 2026-08-11
-- Branch: `feature/v1.0.8-search-clear`, created from the committed v1.0.8 update-check hotfix.
-- Worktree: Focused inline search-clear scope reviewed; `dist/` remains ignored.
+- Branch: `fix/v1.0.8-update-download-retry`, created from the committed v1.0.8 update-check and search-clear work.
+- Worktree: The focused update-download retry, full-installer fallback, log, IPC, UI, and regression-test changes are verified and ready on the current branch; `dist/` remains ignored.
 - Superpowers Phase: Not active for this release.
 - Superpowers Plan: None; existing plans describe earlier releases and features.
-- Goal: Add a compact, discoverable clear action inside the file search field while retaining the v1.0.8 update-check hotfix.
-- Phase: Search-clear UI implemented, fully tested, visually verified, and ready for a local commit.
-- Result: The search field reserves stable right-side space for an inline clear button. The action is hidden when empty, clears and refreshes results when used, and restores focus to the search field without changing control height.
+- Goal: Make installed update downloads recover automatically from transient GitHub/CDN, proxy, and large-file connection failures.
+- Phase: Retry controller, manual retry, full-installer fallback, friendly errors, and persistent logging implemented and fully verified; the branch has not been merged, pushed, tagged, or published.
+- Result: The updater no longer fails permanently after one interrupted download. It retries non-blockingly after 5, 20, and 60 seconds, switches away from differential download after the first failure, supports immediate/manual retry, and records raw diagnostics while showing concise Chinese status text.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
-- External verification: The user's installed v1.0.6 reproduced `GitHub release check failed: 403`. The same environment reported `X-RateLimit-Remaining: 0`; the new code then successfully resolved published tag `1.0.7` through the public web redirect.
+- External verification: The user's installed v1.0.6 reproduced both an API 403 and a later automatic-download failure. Direct checks confirmed v1.0.7 metadata, blockmap, full installer, redirects, and a 1 MB range request currently succeed; the intermittent failure is therefore treated as a recoverable network/CDN path issue rather than a missing Release asset.
 
 ## Verification Evidence
 
+- v1.0.8 download hardening: `npm test` passed after the final logger and retry UI changes, including automatic retry, full-installer fallback, manual retry, and Electron smoke assertions.
+- `npm audit --audit-level=high` reports zero known vulnerabilities.
+- `npm run pack` succeeded; packaged `app.asar` reports version 1.0.8 and contains the retry policy, full-download fallback, and retry IPC.
+- Packaged v1.0.8 smoke exited with code 0 using isolated user data, and the packaged runtime created a writable `logs/update.log` containing the update-controller startup entry.
+- Live v1.0.7 checks returned HTTP 200 for `latest.yml`, installer blockmap, and installer, plus HTTP 206 for a 1 MB Range request.
+- Chromium visual checks confirmed the retrying panel shows “下载中断，正在自动重试” with “立即重试”, while the exhausted state shows “自动下载失败” with “重试下载”.
 - v1.0.8 search clear: targeted discoverability assertions and the complete `npm test` suite passed, including Electron smoke.
 - Chromium visual check at the normal 312px sidebar width confirmed empty, typed, hover, and cleared states. Input height remained 29px; the clear action stayed inside the input with a 4px right inset.
 - Interaction check confirmed the button is absent from the accessibility tree when empty, appears as “清除搜索” when populated, clears results immediately, and restores focus to `search-input`.
@@ -98,6 +104,7 @@
 
 ## Risks
 
+- Update downloads still use GitHub as the only origin. The retry and full-installer fallback recover many transient failures, but true source failover requires a separately controlled CDN or object store such as Cloudflare R2 or OSS.
 - Already published v1.0.6 and v1.0.7 clients still contain the API-only check and cannot receive this fallback until an API check succeeds once or v1.0.8 is installed manually.
 - Normal list browsing automatically inspects at most the first 300 uncached models; an explicit UV search queues remaining unknown models and may populate results progressively on very large folders.
 - The real installed v1.0.6-to-v1.0.7 background download, restart installation, non-default install-directory reuse, and data preservation path still needs a post-release manual check.

@@ -1,5 +1,12 @@
 ## Active Decisions
 
+### Retry update downloads and fall back to the full installer
+
+- Status: active
+- Date: 2026-08-11
+- Decision: Let the first installed-build download use electron-updater's differential path. On failure, retry after 5, 20, and 60 seconds, force full-installer download from the second attempt onward, expose an immediate/manual retry action, and persist updater diagnostics in the application log directory.
+- Reason: GitHub release assets support range requests, but large downloads can be interrupted by regional networks, proxies, or the release-assets CDN. Retrying without blocking the UI and abandoning fragile differential requests after the first failure improves reliability without embedding credentials or trusting an uncontrolled third-party mirror.
+
 ### Fall back from the GitHub API to the public latest-release redirect
 
 - Status: active

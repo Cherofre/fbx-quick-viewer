@@ -29,6 +29,7 @@ const allowedInvokeChannels = new Set([
     'save-thumbnail',
     'check-for-updates',
     'get-update-state',
+    'retry-update-download',
     'install-downloaded-update',
     'open-external-url',
     'open-folder-dialog',
