@@ -3,11 +3,11 @@ const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const https = require('https');
 const { pathToFileURL } = require('url');
 const { findRelatedMeshPath } = require('./mesh-path');
 const { findOpenFbxPath } = require('./open-fbx');
 const { createAutoUpdateController } = require('./auto-update');
+const { compareVersions, fetchLatestRelease, normalizeVersion } = require('./release-check');
 
 let mainWindow;
 let lastFocusedWindow;
@@ -792,56 +792,6 @@ function normalizeUVMetadataCache(raw) {
     return normalized;
 }
 
-function normalizeVersion(version) {
-    return String(version || '').trim().replace(/^v/i, '');
-}
-
-function compareVersions(a, b) {
-    const partsA = normalizeVersion(a).split('.').map(n => parseInt(n, 10) || 0);
-    const partsB = normalizeVersion(b).split('.').map(n => parseInt(n, 10) || 0);
-    const maxLength = Math.max(partsA.length, partsB.length);
-
-    for (let i = 0; i < maxLength; i++) {
-        const diff = (partsA[i] || 0) - (partsB[i] || 0);
-        if (diff !== 0) return diff > 0 ? 1 : -1;
-    }
-    return 0;
-}
-
-function fetchLatestRelease() {
-    const url = 'https://api.github.com/repos/Cherofre/fbx-quick-viewer/releases/latest';
-
-    return new Promise((resolve, reject) => {
-        const req = https.get(url, {
-            headers: {
-                'Accept': 'application/vnd.github+json',
-                'User-Agent': 'fbx-quick-viewer'
-            },
-            timeout: 10000
-        }, (res) => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', chunk => { body += chunk; });
-            res.on('end', () => {
-                if (res.statusCode < 200 || res.statusCode >= 300) {
-                    reject(new Error(`GitHub release check failed: ${res.statusCode}`));
-                    return;
-                }
-                try {
-                    resolve(JSON.parse(body));
-                } catch (error) {
-                    reject(error);
-                }
-            });
-        });
-
-        req.on('timeout', () => {
-            req.destroy(new Error('GitHub release check timed out'));
-        });
-        req.on('error', reject);
-    });
-}
-
 function sendAutoUpdateStatus(status) {
     for (const browserWindow of appWindows) {
         if (browserWindow.isDestroyed() || browserWindow.webContents.isDestroyed()) continue;
@@ -1142,7 +1092,7 @@ ipcMain.handle('check-for-updates', async event => {
             updateState: autoUpdateController
                 ? autoUpdateController.getState()
                 : { supported: false, status: 'unsupported' },
-            error: error.message || String(error)
+            error: error.userMessage || '暂时无法连接更新服务，请稍后重试'
         };
     }
 });

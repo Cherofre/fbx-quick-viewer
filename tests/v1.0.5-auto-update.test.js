@@ -108,6 +108,7 @@ async function run() {
     assert.strictEqual(packageJson.build.nsis.artifactName, 'fbx-quick-viewer.Setup.${version}.${ext}');
     assert.strictEqual(packageJson.build.portable.artifactName, 'fbx-quick-viewer.${version}.${ext}');
     assert(packageJson.build.files.includes('auto-update.js'));
+    assert(packageJson.build.files.includes('release-check.js'));
 
     assert(mainJs.includes("require('electron-updater')"));
     assert(mainJs.includes("ipcMain.handle('install-downloaded-update'"));

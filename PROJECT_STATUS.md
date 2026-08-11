@@ -1,18 +1,24 @@
 ## Current Snapshot
 
 - Last Updated: 2026-08-11
-- Branch: `master`; `release/v1.0.7` and tag `1.0.7` are published remotely.
-- Worktree: Clean immediately after publishing v1.0.7; `dist/` remains ignored.
+- Branch: `fix/v1.0.8-update-check-403`, created from published v1.0.7 `master`.
+- Worktree: Focused v1.0.8 hotfix scope reviewed; `dist/` remains ignored.
 - Superpowers Phase: Not active for this release.
 - Superpowers Plan: None; existing plans describe earlier releases and features.
-- Goal: Publish and verify v1.0.7 for the accepted UV2, search, badge-layout, and development-startup fixes.
-- Phase: v1.0.7 is merged, tagged, pushed, and published; the real installed v1.0.6-to-v1.0.7 update remains a post-release manual check.
-- Result: List view detects UV metadata in a bounded background queue, grid view reuses thumbnail parsing and only falls back to separate detection for cached thumbnails, `uv2` searches both filenames and UV channel metadata, and grid badges share a stable horizontal group. Unpackaged development runs now use a separate Chromium profile so they can run beside an installed copy without cache-access or single-instance conflicts.
+- Goal: Prevent GitHub anonymous API rate limits from breaking update discovery.
+- Phase: v1.0.8 hotfix implemented, fully tested, audited, package-verified, and committed locally; awaiting explicit approval before merge or publication.
+- Result: Release checks still use the GitHub API when available for full notes, but fall back to the public latest-release redirect when the API is rate-limited or unavailable. The fallback identifies the latest tag and lets the existing installed-build updater continue its non-blocking download flow; total failure now returns a concise Chinese message.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
-- External verification: The user reported another computer had already updated to v1.0.6, confirming the live update feed and an earlier version transition. The v1.0.7 Release feed is live and exposes all updater assets; preservation of a non-default install directory and existing data still awaits a real v1.0.6-to-v1.0.7 update check.
+- External verification: The user's installed v1.0.6 reproduced `GitHub release check failed: 403`. The same environment reported `X-RateLimit-Remaining: 0`; the new code then successfully resolved published tag `1.0.7` through the public web redirect.
 
 ## Verification Evidence
 
+- v1.0.8 `npm test`: all suites passed, including the new API-success, API-403/web-fallback, total-failure message, Electron smoke, and legacy regressions.
+- Live rate-limit reproduction: the GitHub REST endpoint returned 403 with zero remaining anonymous requests, while `fetchLatestRelease()` returned tag `1.0.7` from `github-web-fallback`.
+- `npm audit --audit-level=high`: zero known vulnerabilities.
+- `npm run pack`: succeeded with electron-builder 26.15.7; packaged `app.asar` reports version 1.0.8 and contains the 4,163-byte `release-check.js` fallback module.
+- Packaged v1.0.8 smoke: exited with code 0 using an isolated user-data directory.
+- `electron-updater` 6.8.9 inspection confirms public GitHub updates use the Releases Atom feed, public latest-release route, and direct release asset downloads rather than the rate-limited REST endpoint.
 - Release tag `1.0.7` is annotated and resolves to commit `2879e49` (`docs: record v1.0.7 release candidate`).
 - `master`, `release/v1.0.7`, and tag `1.0.7` were pushed to `Cherofre/fbx-quick-viewer`; both remote branches pointed to `2879e49` at publication time.
 - GitHub Release: `https://github.com/Cherofre/fbx-quick-viewer/releases/tag/1.0.7` (published, not draft or prerelease).
@@ -89,6 +95,7 @@
 
 ## Risks
 
+- Already published v1.0.6 and v1.0.7 clients still contain the API-only check and cannot receive this fallback until an API check succeeds once or v1.0.8 is installed manually.
 - Normal list browsing automatically inspects at most the first 300 uncached models; an explicit UV search queues remaining unknown models and may populate results progressively on very large folders.
 - The real installed v1.0.6-to-v1.0.7 background download, restart installation, non-default install-directory reuse, and data preservation path still needs a post-release manual check.
 - The installer, portable executable, and unpacked executable remain unsigned.

@@ -1,5 +1,12 @@
 ## Active Decisions
 
+### Fall back from the GitHub API to the public latest-release redirect
+
+- Status: active
+- Date: 2026-08-11
+- Decision: Use the GitHub Releases REST API first so full release notes remain available. If that request fails, resolve the public `github.com/Cherofre/fbx-quick-viewer/releases/latest` redirect, validate its host and repository path, and use its tag for version comparison while leaving downloads to `electron-updater`.
+- Reason: Anonymous GitHub API quota is shared by public IP and can return 403 even though Release assets remain reachable. The public redirect avoids that quota, requires no embedded credential, and preserves the existing background download and install workflow.
+
 ### Refresh vulnerable transitive dependencies for v1.0.7
 
 - Status: active

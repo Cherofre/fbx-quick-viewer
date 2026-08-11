@@ -5,6 +5,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const mainJs = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const releaseCheckJs = fs.readFileSync(path.join(root, 'release-check.js'), 'utf8');
 const preloadJsPath = path.join(root, 'preload.js');
 const agentsMd = fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8');
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
@@ -17,9 +18,10 @@ function assertNotContains(source, text, label) {
     assert(!source.includes(text), `${label} should not contain ${JSON.stringify(text)}`);
 }
 
-assert.strictEqual(packageJson.version, '1.0.7', 'package version should match the current release');
+assert.strictEqual(packageJson.version, '1.0.8', 'package version should match the current release');
 assert.strictEqual(packageJson.author, 'Cherofre', 'package author should not use template metadata');
 [
+    'tests/release-check.test.js',
     'tests/v1.0.5-auto-update.test.js',
     'tests/mesh-path-resolution.test.js',
     'tests/v1.0.5-uv-controls.test.js',
@@ -34,8 +36,9 @@ assert.strictEqual(packageJson.author, 'Cherofre', 'package author should not us
 assert(fs.existsSync(preloadJsPath), 'preload.js should exist for context-isolated renderer IPC');
 const preloadJs = fs.readFileSync(preloadJsPath, 'utf8');
 
-assertContains(mainJs, 'function compareVersions', 'main process');
-assertContains(mainJs, 'function fetchLatestRelease', 'main process');
+assertContains(mainJs, "require('./release-check')", 'main process');
+assertContains(releaseCheckJs, 'function compareVersions', 'release check module');
+assertContains(releaseCheckJs, 'async function fetchLatestRelease', 'release check module');
 assertContains(mainJs, 'function canWriteDirectory', 'main process');
 assertContains(mainJs, 'function getPortableDataDir', 'main process');
 assertContains(mainJs, "app.getPath('userData')", 'main process');
@@ -68,7 +71,8 @@ assertContains(mainJs, "releaseNotes: String(release.body || '').slice(0, 12000)
 assertContains(mainJs, "ipcMain.handle('open-external-url'", 'main process');
 assertContains(mainJs, "ipcMain.handle('load-uv-metadata'", 'main process');
 assertContains(mainJs, "ipcMain.handle('save-uv-metadata'", 'main process');
-assertContains(mainJs, 'api.github.com/repos/Cherofre/fbx-quick-viewer/releases/latest', 'main process');
+assertContains(releaseCheckJs, 'api.github.com/repos/Cherofre/fbx-quick-viewer/releases/latest', 'release check module');
+assertContains(releaseCheckJs, 'github.com/Cherofre/fbx-quick-viewer/releases/latest', 'release check fallback');
 assertNotContains(mainJs, 'getAllFbxFiles(customPath, customPath)', 'main process');
 assertNotContains(mainJs, "const cacheDir = path.join(getDataDir(), 'fbx_cache')", 'main process thumbnail cache');
 
@@ -132,7 +136,7 @@ assertContains(indexHtml, 'const selectedItem = options.item || currentDisplayLi
 assertContains(indexHtml, 'updateFileUVMetadata(selectedItem, uvChannels);', 'renderer');
 assertNotContains(indexHtml, 'if (!isFavFilterOnly && temporaryDroppedFbxItem', 'renderer');
 
-assertContains(agentsMd, '当前为 `1.0.7`', 'AGENTS.md');
+assertContains(agentsMd, '当前为 `1.0.8`', 'AGENTS.md');
 assertContains(agentsMd, '当前已配置 `npm test`', 'AGENTS.md');
 
 console.log('v1.0.4 feature checks passed');

@@ -1,16 +1,15 @@
 ## Now
 
-- [x] Accept the UV2/search/badge fix, create `release/v1.0.7`, and update package metadata, docs, assertions, release notes, and checklist to 1.0.7.
-- [x] Run the complete automated suite and dependency audit; refresh newly vulnerable transitive packages and return to 0 known vulnerabilities.
-- [x] Build the final installer, portable executable, `latest.yml`, and blockmap; inspect packaged contents and hashes.
-- [x] Verify the final portable package smoke, UV2 search assertions, update metadata, and artifact integrity.
-- [x] Commit the local release candidate as `30f0ed9`, record it as `2879e49`, then merge and publish after explicit user approval.
-- [x] Fast-forward `master`, publish `release/v1.0.7` and annotated tag `1.0.7`, and create the GitHub Release with all four verified assets.
-- [ ] On an installed v1.0.6 machine, verify background download progress, restart installation, previous-directory reuse, retained data, and launch as v1.0.7.
+- [x] Reproduce the installed v1.0.6 `403` and confirm the GitHub anonymous API quota is exhausted.
+- [x] Create `fix/v1.0.8-update-check-403`, add a public Release redirect fallback, sanitize the user-facing error, and bump development metadata to 1.0.8.
+- [x] Add regression coverage for API success, API 403 fallback, redirect validation, and complete service failure.
+- [x] Run the full `npm test` suite, including Electron smoke and legacy UV2/update behavior.
+- [x] Run dependency audit and package v1.0.8; inspect `app.asar` for the new runtime module and complete packaged smoke.
+- [x] Review and commit the hotfix; do not merge, tag, push, or publish without explicit user approval.
 
 ## Handoff Notes
 
-- Start here: Use an installed v1.0.6 copy to exercise the real background-update and restart-install path against the published v1.0.7 Release.
-- Do not redo: UV2 detection/search, badge layout, development profile isolation, tests, audit, packaging, asset integrity, merge, tag, push, Release creation, and latest-release API verification are complete.
-- Verify next: Confirm the updater remains non-blocking, reuses the previous install directory, preserves existing data, and starts as v1.0.7 after restart installation.
-- Do not claim: The real v1.0.6-to-v1.0.7 installed update and data-preservation flow has not yet been manually completed.
+- Start here: Review the local hotfix commit on `fix/v1.0.8-update-check-403`; wait for explicit approval before merging or publishing.
+- Do not redo: The 403 diagnosis, fallback implementation, live fallback check, full automated suite, audit, packaging inspection, and packaged smoke are complete.
+- Verify next: After a v1.0.8 installer is built, manually click “检查更新” under an exhausted API quota and confirm it reports the published latest version without an error dialog.
+- Do not claim: Published v1.0.6 or v1.0.7 binaries are fixed in place; they retain the old API-only behavior until they update or are replaced.
