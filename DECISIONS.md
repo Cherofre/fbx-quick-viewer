@@ -1,5 +1,12 @@
 ## Active Decisions
 
+### Isolate the unpackaged development Chromium profile
+
+- Status: active
+- Date: 2026-08-11
+- Decision: Before requesting Electron's single-instance lock, unpackaged runs without an explicit `--user-data-dir` use `%APPDATA%/fbx-quick-viewer-dev` for `userData` and its `Session Data` child for Chromium session/cache files. Packaged and explicitly isolated test runs keep their existing paths.
+- Reason: An installed copy and `npm start` otherwise share Chromium cache files and the same single-instance scope, producing access-denied cache errors and causing the development process to exit. Separating only the unpackaged profile preserves production settings and allows side-by-side validation.
+
 ### Detect UV metadata without requiring model selection
 
 - Status: active

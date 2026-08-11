@@ -7,13 +7,15 @@
 - Superpowers Plan: None; existing plans describe earlier releases and features.
 - Goal: Make UV2 metadata visible without selecting a model, include UV channel labels in search, and keep temporary/UV badges from overlapping.
 - Phase: Implementation and local verification complete; awaiting user validation before deciding whether to prepare v1.0.7.
-- Result: List view detects UV metadata in a bounded background queue, grid view reuses thumbnail parsing and only falls back to separate detection for cached thumbnails, `uv2` searches both filenames and UV channel metadata, and grid badges share a stable horizontal group.
+- Result: List view detects UV metadata in a bounded background queue, grid view reuses thumbnail parsing and only falls back to separate detection for cached thumbnails, `uv2` searches both filenames and UV channel metadata, and grid badges share a stable horizontal group. Unpackaged development runs now use a separate Chromium profile so they can run beside an installed copy without cache-access or single-instance conflicts.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
 - External verification: The user reported another computer had already updated to v1.0.6, confirming the live update feed and version transition. Install-directory and data preservation were not separately audited. The UV2 fix has been checked locally with a real production model and still awaits the user's production-folder validation.
 
 ## Verification Evidence
 
 - `npm test` passed on 2026-08-11, including the new UV metadata discovery regression and Electron smoke assertions for UV2 search plus separate temporary/UV2 badges.
+- With the installed v1.0.6 process still running, `FBX_QUICK_VIEWER_SMOKE=1 npm start` launched the development build successfully with no Chromium cache `0x5` errors and completed its smoke check.
+- `npm run pack` passed after development profile isolation; packaged builds retain their normal user-data and session-data paths.
 - Real model check: `G:/SU_Master/asset/client/gfx/tx_mesh/ceshi_uv2_001/fbx/ceshiuv2_001.fbx` displayed UV2 before an extra selection click.
 - Visual check in list and grid modes confirmed `临时` and `UV2` render separately; grid mode places them side by side at the upper-left without colliding with the favorite control.
 - Grid mode reuses UV data from thumbnail FBX parsing. Existing cached thumbnails queue metadata-only parsing, avoiding a second parse for newly generated thumbnails.
@@ -72,6 +74,7 @@
 
 - Normal list browsing automatically inspects at most the first 300 uncached models; an explicit UV search queues remaining unknown models and may populate results progressively on very large folders.
 - The package version remains 1.0.6 on this fix branch until the user approves preparing a v1.0.7 release.
+- The first development launch after this change uses a new `fbx-quick-viewer-dev` Chromium profile and may show first-run preferences once; the installed application's profile remains unchanged.
 - Final installed-package checks remain for current-window/new-window Explorer opens and the window-restore black-frame mitigation.
 - A real 1.0.5-to-1.0.6 update was observed on another computer, but preservation of a non-default install directory and existing data still needs an explicit audit.
 - 3ds Max controls whether dropping an FBX opens an import dialog.

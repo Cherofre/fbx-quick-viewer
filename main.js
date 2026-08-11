@@ -28,6 +28,18 @@ const ALLOWED_LOCAL_FILE_EXTENSIONS = new Set(['.fbx', '.png', '.jpg', '.jpeg', 
 const localFileTokens = new Map();
 const localFilePathToToken = new Map();
 
+function configureDevelopmentSessionPaths() {
+    if (app.isPackaged) return;
+    const hasExplicitUserDataDir = process.argv.some(arg => /^--user-data-dir(?:=|$)/i.test(String(arg)));
+    if (hasExplicitUserDataDir) return;
+
+    const devUserDataPath = path.join(app.getPath('appData'), 'fbx-quick-viewer-dev');
+    app.setPath('userData', devUserDataPath);
+    app.setPath('sessionData', path.join(devUserDataPath, 'Session Data'));
+}
+
+configureDevelopmentSessionPaths();
+
 protocol.registerSchemesAsPrivileged([
     {
         scheme: LOCAL_FILE_SCHEME,
