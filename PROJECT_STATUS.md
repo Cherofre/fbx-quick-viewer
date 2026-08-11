@@ -1,18 +1,21 @@
 ## Current Snapshot
 
 - Last Updated: 2026-08-11
-- Branch: `fix/v1.0.8-update-check-403`, created from published v1.0.7 `master`.
-- Worktree: Focused v1.0.8 hotfix scope reviewed; `dist/` remains ignored.
+- Branch: `feature/v1.0.8-search-clear`, created from the committed v1.0.8 update-check hotfix.
+- Worktree: Focused inline search-clear scope reviewed; `dist/` remains ignored.
 - Superpowers Phase: Not active for this release.
 - Superpowers Plan: None; existing plans describe earlier releases and features.
-- Goal: Prevent GitHub anonymous API rate limits from breaking update discovery.
-- Phase: v1.0.8 hotfix implemented, fully tested, audited, package-verified, and committed locally; awaiting explicit approval before merge or publication.
-- Result: Release checks still use the GitHub API when available for full notes, but fall back to the public latest-release redirect when the API is rate-limited or unavailable. The fallback identifies the latest tag and lets the existing installed-build updater continue its non-blocking download flow; total failure now returns a concise Chinese message.
+- Goal: Add a compact, discoverable clear action inside the file search field while retaining the v1.0.8 update-check hotfix.
+- Phase: Search-clear UI implemented, fully tested, visually verified, and ready for a local commit.
+- Result: The search field reserves stable right-side space for an inline clear button. The action is hidden when empty, clears and refreshes results when used, and restores focus to the search field without changing control height.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
 - External verification: The user's installed v1.0.6 reproduced `GitHub release check failed: 403`. The same environment reported `X-RateLimit-Remaining: 0`; the new code then successfully resolved published tag `1.0.7` through the public web redirect.
 
 ## Verification Evidence
 
+- v1.0.8 search clear: targeted discoverability assertions and the complete `npm test` suite passed, including Electron smoke.
+- Chromium visual check at the normal 312px sidebar width confirmed empty, typed, hover, and cleared states. Input height remained 29px; the clear action stayed inside the input with a 4px right inset.
+- Interaction check confirmed the button is absent from the accessibility tree when empty, appears as “清除搜索” when populated, clears results immediately, and restores focus to `search-input`.
 - v1.0.8 `npm test`: all suites passed, including the new API-success, API-403/web-fallback, total-failure message, Electron smoke, and legacy regressions.
 - Live rate-limit reproduction: the GitHub REST endpoint returned 403 with zero remaining anonymous requests, while `fetchLatestRelease()` returned tag `1.0.7` from `github-web-fallback`.
 - `npm audit --audit-level=high`: zero known vulnerabilities.

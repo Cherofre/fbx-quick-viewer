@@ -75,6 +75,11 @@ assertContains('name="setup-nav-mode" value="max"', 'Max navigation segment');
 assert(!indexHtml.includes('<select id="setup-nav-mode"'), 'first-run navigation should avoid the flickering native dropdown');
 assert(!indexHtml.includes('help-footer-actions'), 'help footer should not look like a second preferences step');
 assertContains('#search-input:focus { background: #404040; border-color: #a98f49; }', 'subtle amber search focus style');
+assertContains('id="search-clear-btn" type="button" onclick="clearSearchInput()"', 'inline search clear button');
+assertContains('function syncSearchClearButton()', 'search clear visibility state');
+assertContains("clearButton.hidden = !searchInput?.value;", 'search clear hidden when empty');
+assertContains('function clearSearchInput()', 'search clear behavior');
+assertContains("searchInput.focus();", 'search clear restores input focus');
 assertContains("document.activeElement === searchInput && !event.target.closest('#search-container')", 'search blur outside its container');
 
 console.log('v1.0.5 discoverability checks passed');

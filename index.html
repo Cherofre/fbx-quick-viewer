@@ -419,9 +419,12 @@
         #selected-path-input { flex: 1; background: #3c3c3c; border: 1px solid #555; color: #999; border-radius: 3px; padding: 4px 6px; font-size: 11px; outline: none; width: calc(100% - 70px); }
         .icon-btn { width: 26px; padding: 0; margin-left: 5px; background: #3c3c3c; border: 1px solid #555; color: #fff; cursor: pointer; border-radius: 3px; font-size: 14px; display: inline-flex; align-items: center; justify-content: center; height: 24px; }
         .icon-btn:hover { background: #505050; }
-        #search-container { padding: 8px 15px; border-bottom: 1px solid #3e3e42; background: #252526; }
-        #search-input { width: 100%; padding: 6px; background: #3c3c3c; border: 1px solid #555; color: white; border-radius: 3px; box-sizing: border-box; outline: none; transition: border-color 120ms ease-out, background 120ms ease-out; }
+        #search-container { position: relative; padding: 8px 15px; border-bottom: 1px solid #3e3e42; background: #252526; }
+        #search-input { width: 100%; padding: 6px 28px 6px 6px; background: #3c3c3c; border: 1px solid #555; color: white; border-radius: 3px; box-sizing: border-box; outline: none; transition: border-color 120ms ease-out, background 120ms ease-out; }
         #search-input:focus { background: #404040; border-color: #a98f49; }
+        #search-clear-btn { position: absolute; top: 50%; right: 19px; transform: translateY(-50%); width: 20px; height: 20px; padding: 0; border: 0; border-radius: 3px; background: transparent; color: #999; cursor: pointer; font: 14px/20px Arial, sans-serif; text-align: center; }
+        #search-clear-btn:hover { background: #505050; color: #fff; }
+        #search-clear-btn:focus-visible { outline: 1px solid #a98f49; outline-offset: 1px; }
 
         /* --- 主画布 --- */
         #canvas-container { flex: 1; height: 100vh; background: #404040; position: relative; overflow: hidden; }
@@ -1197,6 +1200,7 @@
 
             <div id="search-container">
                 <input type="text" id="search-input" placeholder="搜索文件..." oninput="filterFiles(this.value)">
+                <button id="search-clear-btn" type="button" onclick="clearSearchInput()" title="清除搜索" aria-label="清除搜索" hidden>×</button>
             </div>
 
             <div id="file-list" tabindex="0">
@@ -3282,6 +3286,7 @@
         function clearFileFiltersForSelection() {
             const searchInput = document.getElementById('search-input');
             if (searchInput) searchInput.value = '';
+            syncSearchClearButton();
             isFavFilterOnly = false;
             document.getElementById('fav-filter-btn')?.classList.remove('active-filter');
         }
@@ -3336,7 +3341,24 @@
         }
 
         function revealInExplorer() { if (isElectron && currentFullFilePath) ipcRenderer.invoke('reveal-in-explorer', currentFullFilePath); }
-        function filterFiles(query) { renderFileList(); }
+        function syncSearchClearButton() {
+            const searchInput = document.getElementById('search-input');
+            const clearButton = document.getElementById('search-clear-btn');
+            if (clearButton) clearButton.hidden = !searchInput?.value;
+        }
+
+        function filterFiles(query) {
+            syncSearchClearButton();
+            renderFileList();
+        }
+
+        function clearSearchInput() {
+            const searchInput = document.getElementById('search-input');
+            if (!searchInput) return;
+            searchInput.value = '';
+            filterFiles('');
+            searchInput.focus();
+        }
         async function copyPath() {
             const input = document.getElementById('selected-path-input'); if(!input || !input.value) return;
             try {
@@ -3508,6 +3530,7 @@
             initSidebarResize();
             setupDragAndDrop();
             loadConfig();
+            syncSearchClearButton();
             document.addEventListener('pointerdown', (event) => {
                 const searchInput = document.getElementById('search-input');
                 if (document.activeElement === searchInput && !event.target.closest('#search-container')) {
