@@ -1,18 +1,29 @@
 ## Current Snapshot
 
 - Last Updated: 2026-08-11
-- Branch: `fix/v1.0.7-uv2-badges`, based on the published v1.0.6 `master`.
-- Worktree: Contains the focused UV metadata/search/badge fix and its regression test; `dist/` remains ignored.
+- Branch: `release/v1.0.7`, created from the verified UV2 fix branch.
+- Worktree: Contains the completed v1.0.7 release-candidate metadata and ledger changes; `dist/` remains ignored.
 - Superpowers Phase: Not active for this release.
 - Superpowers Plan: None; existing plans describe earlier releases and features.
-- Goal: Make UV2 metadata visible without selecting a model, include UV channel labels in search, and keep temporary/UV badges from overlapping.
-- Phase: Implementation and local verification complete; awaiting user validation before deciding whether to prepare v1.0.7.
+- Goal: Prepare a fully verified v1.0.7 release candidate for the accepted UV2, search, badge-layout, and development-startup fixes.
+- Phase: Local v1.0.7 release candidate built and verified; awaiting release-candidate commit and explicit approval for merge/tag/publish.
 - Result: List view detects UV metadata in a bounded background queue, grid view reuses thumbnail parsing and only falls back to separate detection for cached thumbnails, `uv2` searches both filenames and UV channel metadata, and grid badges share a stable horizontal group. Unpackaged development runs now use a separate Chromium profile so they can run beside an installed copy without cache-access or single-instance conflicts.
 - Dependencies: Electron 43.1.0, electron-builder 26.15.7, electron-updater 6.8.9, and a `brace-expansion` 5.0.9 security override; `npm audit` reports zero vulnerabilities.
 - External verification: The user reported another computer had already updated to v1.0.6, confirming the live update feed and version transition. Install-directory and data preservation were not separately audited. The UV2 fix has been checked locally with a real production model and still awaits the user's production-folder validation.
 
 ## Verification Evidence
 
+- v1.0.7 `npm test`: all suites passed, including UV2 discovery/search, development profile isolation, legacy regressions, multi-window creation, and Electron smoke.
+- `npm audit --audit-level=high`: zero known vulnerabilities after refreshing `fast-uri` to 3.1.5, `js-yaml` to 4.3.1, and `undici` to 7.29.0.
+- `npm run dist`: produced the v1.0.7 NSIS installer, portable executable, `latest.yml`, and installer blockmap.
+- Packaged `app.asar`: version 1.0.7; required runtime files are present and `tests/` is excluded.
+- Packaged `app-update.yml`: GitHub provider points to `Cherofre/fbx-quick-viewer`.
+- `latest.yml` references `fbx-quick-viewer.Setup.1.0.7.exe`; its SHA-512 exactly matches the installer.
+- Final portable asset smoke: exited with code 0 after 13.13 seconds using an isolated user-data directory while the installed application remained available.
+- Installer SHA-256: `1E34FED0E186C601C036414C8FF57E05933BC70A687E0EFF4F6C7ECDA1A1DF2D`.
+- Portable SHA-256: `70B8E581FD0DBE0761C975612FD5B466A22A065A73F99F37B57D377764C426EF`.
+- `latest.yml` SHA-256: `58D1FD04C8164F618CEDED8129C4FFE9226CD76FDFB5CB0261BC9482B44C976C`.
+- Installer blockmap SHA-256: `CC367ECE4877B4E2CEBAA65F52A006B5A24466C8528B776ECC42F78D5B458498`.
 - `npm test` passed on 2026-08-11, including the new UV metadata discovery regression and Electron smoke assertions for UV2 search plus separate temporary/UV2 badges.
 - With the installed v1.0.6 process still running, `FBX_QUICK_VIEWER_SMOKE=1 npm start` launched the development build successfully with no Chromium cache `0x5` errors and completed its smoke check.
 - `npm run pack` passed after development profile isolation; packaged builds retain their normal user-data and session-data paths.
@@ -73,7 +84,8 @@
 ## Risks
 
 - Normal list browsing automatically inspects at most the first 300 uncached models; an explicit UV search queues remaining unknown models and may populate results progressively on very large folders.
-- The package version remains 1.0.6 on this fix branch until the user approves preparing a v1.0.7 release.
+- v1.0.7 is not yet merged, tagged, pushed, or published.
+- The installer, portable executable, and unpacked executable remain unsigned.
 - The first development launch after this change uses a new `fbx-quick-viewer-dev` Chromium profile and may show first-run preferences once; the installed application's profile remains unchanged.
 - Final installed-package checks remain for current-window/new-window Explorer opens and the window-restore black-frame mitigation.
 - A real 1.0.5-to-1.0.6 update was observed on another computer, but preservation of a non-default install directory and existing data still needs an explicit audit.

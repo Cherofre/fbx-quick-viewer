@@ -17,7 +17,7 @@ function assertNotContains(source, text, label) {
     assert(!source.includes(text), `${label} should not contain ${JSON.stringify(text)}`);
 }
 
-assert.strictEqual(packageJson.version, '1.0.6', 'package version should match the current release');
+assert.strictEqual(packageJson.version, '1.0.7', 'package version should match the current release');
 assert.strictEqual(packageJson.author, 'Cherofre', 'package author should not use template metadata');
 [
     'tests/v1.0.5-auto-update.test.js',
@@ -132,7 +132,7 @@ assertContains(indexHtml, 'const selectedItem = options.item || currentDisplayLi
 assertContains(indexHtml, 'updateFileUVMetadata(selectedItem, uvChannels);', 'renderer');
 assertNotContains(indexHtml, 'if (!isFavFilterOnly && temporaryDroppedFbxItem', 'renderer');
 
-assertContains(agentsMd, '当前为 `1.0.6`', 'AGENTS.md');
+assertContains(agentsMd, '当前为 `1.0.7`', 'AGENTS.md');
 assertContains(agentsMd, '当前已配置 `npm test`', 'AGENTS.md');
 
 console.log('v1.0.4 feature checks passed');

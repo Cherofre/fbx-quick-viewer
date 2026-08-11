@@ -1,5 +1,19 @@
 ## Active Decisions
 
+### Refresh vulnerable transitive dependencies for v1.0.7
+
+- Status: active
+- Date: 2026-08-11
+- Decision: Keep the existing direct Electron/electron-builder/electron-updater versions and refresh the lockfile to `fast-uri 3.1.5`, `js-yaml 4.3.1`, and `undici 7.29.0` using npm's non-breaking audit fix.
+- Reason: The pre-release audit identified newly disclosed high-severity issues in those transitive packages. The patched versions require no direct API migration and restore the audit to zero known vulnerabilities.
+
+### Release the UV2 fixes as v1.0.7
+
+- Status: active
+- Date: 2026-08-11
+- Decision: Prepare the UV2 metadata discovery, UV-aware search, non-overlapping status badges, and unpackaged development-profile isolation as patch release v1.0.7.
+- Reason: These changes correct visible behavior and development startup conflicts without changing user data formats or removing existing capabilities, so a patch release is appropriate.
+
 ### Isolate the unpackaged development Chromium profile
 
 - Status: active
