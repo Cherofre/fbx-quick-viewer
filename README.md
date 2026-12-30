@@ -11,10 +11,20 @@
 - 右键模型可复制同名 `.mesh` 路径，支持 `.mesh` 位于 FBX 同目录或上级目录
 - 列表视图与缩略图视图切换
 - 自动生成并缓存缩略图
-- 大目录下按滚动位置懒加载缩略图，避免长时间卡顿
+- 大目录下按滚动位置懒加载缩略图，优先显示可见区域，详见[首次加载与缓存命中实测](docs/thumbnail-performance.md)
 - 支持收藏、搜索、排序与历史目录
 - 搜索支持 UV 通道标签，例如输入 `uv2` 可找到实际具有 UV2 的模型
 - 支持模型基础统计信息查看
+- [复杂模型加载与持续旋转实测](docs/model-performance.md)
+- 主预览在后台解析 FBX，支持快速切换与同步回退，详见[连续切换实测和回退开关](docs/fbx-worker.md)
+- 重开模型时复用[解析缓存](docs/parse-cache.md)。本地 NTFS 版本校验通过后可跳过整文件读取，详见[大文件实测与回退方法](docs/read-cache.md)
+- 主预览复用材质，并对兼容的静态网格分组绘制，详见[场景重建、首帧实测与关闭方法](docs/scene-frame.md)
+- 后台解析可复用完全相同的动画时间数据，详见[蒙皮模型首次加载、动画一致性与回退](docs/skin-parse.md)
+- 后台解析可复用二进制短字符串，直接构建蒙皮属性，详见[五模型首帧、骨骼与画面对照](docs/binary-skin.md)
+- 动画预览缓存合并传递轨道数据，复用骨骼局部矩阵，详见[缓存重开与跨模型切回实测](docs/cache-transfer.md)
+- 大文件主预览可移交输入缓冲区，静态网格可复用索引和 UV 解压结果，详见[厂房与复杂静态模型实测](docs/static-first.md)
+- 大型 FBX 主预览可跳过当前加载器不支持的内嵌 DDS，详见[按需读取实测与回退](docs/selective-read.md)
+- 主预览 Worker 可略过未使用的数组，并在展开静态三角网格前变换控制点，详见[蒙皮与网格解析对照](docs/worker-prepare.md)
 - 支持标准材质、线框、顶点色、UV 预览等显示模式
 - 支持当前模型多套 UV 通道检测、展开图切换与贴图预览
 - UV2 等多通道标记可在后台识别，无需先逐个点击模型
@@ -31,7 +41,8 @@
 
 - Windows 10 / 11
 - Node.js 22.12 及以上（仅源码开发和打包需要）
-- npm
+- npm（仅源码开发和打包需要）
+- 重新编译扫描器或打包 Windows x64 应用需要 Rust MSVC 工具链、Cargo、Visual Studio C++ 构建工具和 Windows SDK
 
 ## 安装依赖
 
@@ -47,6 +58,8 @@ npm start
 
 源码开发版使用独立的 Chromium 配置目录，可与已安装版本同时运行。首次使用开发配置时可能重新显示一次首次启动偏好设置。
 
+Windows 默认复用 Rust 子进程扫描文件夹。本地固定 NTFS 盘上的目录在首次扫描时建立内存索引，再次打开时只重读受变更影响的目录。索引不可用时自动全扫，Rust 扫描器缺失或运行失败时自动改用 JS。安装版和便携版已包含扫描器，无需另装 Rust。源码首次运行可用 `npm run start:rust` 编译并启动，之后用 `npm start`。详见[增量扫描实测和回退方法](docs/rust-scan.md)。
+
 ## 打包发布
 
 生成可执行目录：
@@ -58,10 +71,10 @@ npm run pack
 生成安装包和便携版：
 
 ```bash
-npm run dist
+npm run dist -- --publish never
 ```
 
-默认会使用 `electron-builder` 构建 Windows 安装包与便携版程序。
+两个打包命令都会先编译 Rust 扫描器，再使用 `electron-builder` 构建。可用 `npm run test:packaged-scan` 核对安装包和便携版，测试需要 7-Zip。
 
 ## 项目结构
 
@@ -69,6 +82,8 @@ npm run dist
 .
 ├─ index.html        # 主界面与渲染层逻辑
 ├─ main.js           # Electron 主进程
+├─ folder-scan.js    # Rust 进程管理和 JS 扫描回退
+├─ native/fbx-scan/  # Rust 扫描器源码
 ├─ libs/             # Three.js 及相关加载器
 ├─ icon.png          # 应用图标
 ├─ package.json      # 项目配置与脚本

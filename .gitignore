@@ -7,3 +7,4 @@ fbx_cache/
 *.temp
 Thumbs.db
 .DS_Store
+native/fbx-scan/target/

@@ -15,7 +15,7 @@ function assertContains(source, text, label) {
     );
 }
 
-assert.strictEqual(packageJson.version, '1.0.8', 'package version should be bumped for the new release');
+assert.strictEqual(packageJson.version, '1.0.9', 'package version should be bumped for the new release');
 [
     'tests/v1.0.5-auto-update.test.js',
     'tests/mesh-path-resolution.test.js',

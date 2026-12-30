@@ -31,15 +31,25 @@ function releaseChildHandles(child) {
 
 async function runSmoke() {
     const smokeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fbx-quick-viewer-smoke-'));
-    const smokeFile = path.join(smokeDir, 'smoke.fbx');
+    const scanDir = path.join(smokeDir, '中文 目录');
+    fs.mkdirSync(scanDir);
+    const smokeFile = path.join(scanDir, 'smoke.fbx');
+    const fixture = path.join(smokeDir, '后台 测试.fbx');
+    fs.writeFileSync(fixture, require('./model-fixture')(2, 3));
     fs.writeFileSync(smokeFile, 'SMOKE_LOCAL_FILE\n', 'utf8');
 
     const smokeUserDataDir = path.join(smokeDir, 'user-data');
-    const child = spawn(electronPath, [`--user-data-dir=${smokeUserDataDir}`, '.'], {
-        cwd: root,
+    const rust = process.argv.includes('--rust');
+    const env = { ...process.env };
+    if (rust) delete env.FBX_QUICK_VIEWER_RUST_SCAN;
+    else env.FBX_QUICK_VIEWER_RUST_SCAN = '0';
+    const child = spawn(electronPath, [`--user-data-dir=${smokeUserDataDir}`, root], {
+        cwd: smokeDir,
         env: {
-            ...process.env,
+            ...env,
             FBX_QUICK_VIEWER_SMOKE: '1',
+            FBX_QUICK_VIEWER_SMOKE_SCAN: scanDir,
+            FBX_QUICK_VIEWER_SMOKE_MODEL: fixture,
             FBX_QUICK_VIEWER_SMOKE_FILE: smokeFile
         },
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -86,6 +96,11 @@ async function runSmoke() {
     }
 
     assert(smokePassed, `Electron smoke did not report success:\n${output}`);
+    if (rust) {
+        const pids = Array.from(output.matchAll(/\[fbx-scan\] rust 1 FBX (\d+)/g), match => match[1]);
+        assert.strictEqual(pids.length, 2, `Expected two Rust scans:\n${output}`);
+        assert.strictEqual(pids[0], pids[1], 'Electron should reuse the scanner');
+    }
 
     assert(
         !/(ReferenceError|SyntaxError|Uncaught|Cannot find module)/i.test(output),

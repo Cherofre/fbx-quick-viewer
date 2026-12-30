@@ -5,6 +5,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const mainJs = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
+const folderScanJs = fs.readFileSync(path.join(root, 'folder-scan.js'), 'utf8');
 const releaseCheckJs = fs.readFileSync(path.join(root, 'release-check.js'), 'utf8');
 const preloadJsPath = path.join(root, 'preload.js');
 const agentsMd = fs.readFileSync(path.join(root, 'AGENTS.md'), 'utf8');
@@ -18,7 +19,10 @@ function assertNotContains(source, text, label) {
     assert(!source.includes(text), `${label} should not contain ${JSON.stringify(text)}`);
 }
 
-assert.strictEqual(packageJson.version, '1.0.8', 'package version should match the current release');
+assert.strictEqual(packageJson.version, '1.0.9', 'package version should match the current release');
+const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+assert.strictEqual(lock.version, packageJson.version);
+assert.strictEqual(lock.packages[''].version, packageJson.version);
 assert.strictEqual(packageJson.author, 'Cherofre', 'package author should not use template metadata');
 [
     'tests/release-check.test.js',
@@ -55,11 +59,11 @@ assertContains(mainJs, 'function createLocalFileUrl', 'main process');
 assertContains(mainJs, 'function getUVMetadataCachePath', 'main process');
 assertContains(mainJs, 'function normalizeUVMetadataCache', 'main process');
 assertContains(mainJs, 'function isAllowedExternalUrl', 'main process');
-assertContains(mainJs, 'async function yieldToEventLoop()', 'main process');
-assertContains(mainJs, 'async function getAllFbxFilesAsync', 'main process');
+assertContains(folderScanJs, 'async function yieldToEventLoop()', 'main process');
+assertContains(folderScanJs, 'async function getAllFbxFilesAsync', 'main process');
 assertContains(mainJs, "ipcMain.handle('cancel-scan'", 'main process');
-assertContains(mainJs, "event.sender.send('scan-progress'", 'main process');
-assertContains(mainJs, 'requestId: scanState.requestId', 'main process');
+assertContains(folderScanJs, "event.sender.send('scan-progress'", 'main process');
+assertContains(folderScanJs, 'requestId: scanState.requestId', 'main process');
 assertContains(mainJs, "preload: path.join(__dirname, 'preload.js')", 'main process');
 assertContains(mainJs, 'nodeIntegration: false', 'main process');
 assertContains(mainJs, 'contextIsolation: true', 'main process');
@@ -136,7 +140,7 @@ assertContains(indexHtml, 'const selectedItem = options.item || currentDisplayLi
 assertContains(indexHtml, 'updateFileUVMetadata(selectedItem, uvChannels);', 'renderer');
 assertNotContains(indexHtml, 'if (!isFavFilterOnly && temporaryDroppedFbxItem', 'renderer');
 
-assertContains(agentsMd, '当前为 `1.0.8`', 'AGENTS.md');
+assertContains(agentsMd, '当前为 `1.0.9`', 'AGENTS.md');
 assertContains(agentsMd, '当前已配置 `npm test`', 'AGENTS.md');
 
 console.log('v1.0.4 feature checks passed');

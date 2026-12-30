@@ -22,6 +22,22 @@
 
 	class FBXLoader extends THREE.Loader {
 
+		static embeddedImageType( videoNode ) {
+
+			const name = videoNode.RelativeFilename || videoNode.Filename;
+			switch ( name.slice( name.lastIndexOf( '.' ) + 1 ).toLowerCase() ) {
+
+				case 'bmp': return 'image/bmp';
+				case 'jpg':
+				case 'jpeg': return 'image/jpeg';
+				case 'png': return 'image/png';
+				case 'tif': return 'image/tiff';
+				case 'tga': return 'image/tga';
+
+			}
+
+		}
+
 		constructor( manager ) {
 
 			super( manager );
@@ -65,9 +81,22 @@
 
 		parse( FBXBuffer, path ) {
 
+			this.readTree( FBXBuffer );
+			return this.buildScene( path );
+
+		}
+
+		readTree( FBXBuffer, imageViews, fastAnimation = false, fastBinary = false, fastStatic = false, fastPrepare = false ) {
+
 			if ( isFbxFormatBinary( FBXBuffer ) ) {
 
-				fbxTree = new BinaryParser().parse( FBXBuffer );
+				const parser = new BinaryParser();
+				parser.imageViews = imageViews;
+				parser.fastAnimation = fastAnimation;
+				parser.fastBinary = fastBinary;
+				parser.fastStatic = fastStatic;
+				parser.fastPrepare = fastPrepare && fastBinary;
+				fbxTree = parser.parse( FBXBuffer );
 
 			} else {
 
@@ -87,11 +116,112 @@
 
 				fbxTree = new TextParser().parse( FBXText );
 
-			} // console.log( fbxTree );
+			}
 
+		}
+
+		// Worker-only phase. Track generation needs world transforms, but no
+		// image loading or real materials. Never keep a second scene resident.
+		prepare( buffer, imageViews = false, fastAnimation = false, fastBinary = false, fastTransfer = false, fastStatic = false, fastPrepare = false ) {
+
+			try {
+
+				this.readTree( buffer, imageViews, fastAnimation, fastBinary, fastStatic, fastPrepare );
+				const parser = new FBXTreeParser();
+				connections = parser.parseConnections();
+				const deformers = parser.parseDeformers();
+				const geometryParser = new GeometryParser();
+				geometryParser.fastBinary = fastBinary;
+				geometryParser.fastStatic = fastStatic && ! fbxTree.Objects.AnimationCurve;
+				geometryParser.fastPrepare = fastPrepare && fastBinary && geometryParser.fastStatic;
+				const geometries = geometryParser.parse( deformers );
+				let clips = [];
+				if ( fbxTree.Objects.AnimationCurve ) {
+
+					parser.forAnimation = true;
+					if ( fastTransfer ) parser.boneTransforms = new Map();
+					parser.fastTransfer = fastTransfer;
+					parser.fastAnimation = fastAnimation;
+					parser.parseScene( deformers, geometries, new Map() );
+					clips = sceneGraph.animations;
+					if ( fastTransfer ) this.compactPreviewTree();
+
+				}
+				delete fbxTree.Objects.Geometry;
+				delete fbxTree.Objects.AnimationCurve;
+				delete fbxTree.Objects.AnimationCurveNode;
+				delete fbxTree.Objects.AnimationLayer;
+				delete fbxTree.Objects.AnimationStack;
+				return { tree: fbxTree, geometries, clips, boneTransforms: parser.boneTransforms };
+
+			} finally {
+
+				fbxTree = connections = sceneGraph = undefined;
+
+			}
+
+		}
+
+		// The preview has already built the clips and mesh attributes. Keep
+		// every edge touching a live object, in the original order.
+		compactPreviewTree() {
+
+			const objects = fbxTree.Objects;
+			const removed = new Set();
+			for ( const type of [ 'AnimationCurve', 'AnimationCurveNode', 'AnimationLayer', 'AnimationStack' ] ) {
+
+				for ( const id in objects[ type ] ) removed.add( Number( id ) );
+
+			}
+			const links = fbxTree.Connections;
+			if ( links && links.connections ) {
+
+				links.connections = links.connections.filter( edge =>
+					! removed.has( edge[ 0 ] ) || ! removed.has( edge[ 1 ] ) );
+
+			}
+
+			// Only these properties are consumed by parseModels, getTransformData
+			// and setLookAtProperties. Leave camera/light attributes and all
+			// material, image, morph target and bind pose nodes untouched.
+			const fields = [ 'attrName', 'attrType', 'LookAtProperty', 'InheritType', 'RotationOrder',
+				'Lcl_Translation', 'PreRotation', 'Lcl_Rotation', 'PostRotation', 'Lcl_Scaling',
+				'ScalingOffset', 'ScalingPivot', 'RotationOffset', 'RotationPivot' ];
+			for ( const id in objects.Model ) {
+
+				const source = objects.Model[ id ], model = {};
+				for ( const key of fields ) if ( key in source ) model[ key ] = source[ key ];
+				objects.Model[ id ] = model;
+
+			}
+
+			for ( const id in objects.Deformer ) {
+
+				const node = objects.Deformer[ id ];
+				if ( node.attrType !== 'Cluster' || ! node.TransformLink ) continue;
+				const cluster = { attrType: 'Cluster', TransformLink: { a: node.TransformLink.a } };
+				if ( 'Indexes' in node ) {
+
+					cluster.Indexes = { a: node.Indexes.a };
+					cluster.Weights = { a: node.Weights.a };
+
+				}
+				objects.Deformer[ id ] = cluster;
+
+			}
+
+		}
+
+		buildScene( path, prepared ) {
+
+			if ( prepared ) fbxTree = prepared.tree;
 
 			const textureLoader = new THREE.TextureLoader( this.manager ).setPath( this.resourcePath || path ).setCrossOrigin( this.crossOrigin );
-			return new FBXTreeParser( textureLoader, this.manager ).parse( fbxTree );
+			const parser = new FBXTreeParser( textureLoader, this.manager );
+			parser.fastScene = !! ( prepared && this.fastScene );
+			parser.fastTransfer = !! ( prepared && this.fastTransfer && prepared.boneTransforms );
+			if ( parser.fastTransfer ) parser.boneTransforms = prepared.boneTransforms;
+			return parser.parse( prepared );
 
 		}
 
@@ -107,15 +237,24 @@
 
 		}
 
-		parse() {
+		parse( prepared ) {
 
 			connections = this.parseConnections();
 			const images = this.parseImages();
 			const textures = this.parseTextures( images );
 			const materials = this.parseMaterials( textures );
 			const deformers = this.parseDeformers();
-			const geometryMap = new GeometryParser().parse( deformers );
-			this.parseScene( deformers, geometryMap, materials );
+			const geometryMap = prepared ? prepared.geometries : new GeometryParser().parse( deformers );
+			if ( prepared ) {
+
+				for ( const geo of geometryMap.values() ) {
+
+					if ( geo && geo.FBX_Deformer ) geo.FBX_Deformer = deformers.skeletons[ geo.FBX_Deformer ];
+
+				}
+
+			}
+			this.parseScene( deformers, geometryMap, materials, prepared && prepared.clips );
 			return sceneGraph;
 
 		} // Parses FBXTree.Connections which holds parent-child connections between objects (e.g. material -> texture, model->geometry )
@@ -193,12 +332,14 @@
 
 					if ( 'Content' in videoNode ) {
 
-						const arrayBufferContent = videoNode.Content instanceof ArrayBuffer && videoNode.Content.byteLength > 0;
+						const arrayBufferContent = ( videoNode.Content instanceof ArrayBuffer || videoNode.Content instanceof Uint8Array ) && videoNode.Content.byteLength > 0;
 						const base64Content = typeof videoNode.Content === 'string' && videoNode.Content !== '';
 
 						if ( arrayBufferContent || base64Content ) {
 
 							const image = this.parseImage( videoNodes[ nodeID ] );
+							// A worker image view should not pin the entire input after decoding.
+							if ( videoNode.Content instanceof Uint8Array ) delete videoNode.Content;
 							blobs[ videoNode.RelativeFilename || videoNode.Filename ] = image;
 
 						}
@@ -226,40 +367,17 @@
 			const content = videoNode.Content;
 			const fileName = videoNode.RelativeFilename || videoNode.Filename;
 			const extension = fileName.slice( fileName.lastIndexOf( '.' ) + 1 ).toLowerCase();
-			let type;
+			const type = FBXLoader.embeddedImageType( videoNode );
+			if ( ! type ) {
 
-			switch ( extension ) {
+				console.warn( 'FBXLoader: Image type "' + extension + '" is not supported.' );
+				return;
 
-				case 'bmp':
-					type = 'image/bmp';
-					break;
+			}
 
-				case 'jpg':
-				case 'jpeg':
-					type = 'image/jpeg';
-					break;
+			if ( extension === 'tga' && this.manager.getHandler( '.tga' ) === null ) {
 
-				case 'png':
-					type = 'image/png';
-					break;
-
-				case 'tif':
-					type = 'image/tiff';
-					break;
-
-				case 'tga':
-					if ( this.manager.getHandler( '.tga' ) === null ) {
-
-						console.warn( 'FBXLoader: TGA loader not found, skipping ', fileName );
-
-					}
-
-					type = 'image/tga';
-					break;
-
-				default:
-					console.warn( 'FBXLoader: Image type "' + extension + '" is not supported.' );
-					return;
+				console.warn( 'FBXLoader: TGA loader not found, skipping ', fileName );
 
 			}
 
@@ -271,8 +389,7 @@
 			} else {
 
 				// Binary Format
-				const array = new Uint8Array( content );
-				return window.URL.createObjectURL( new Blob( [ array ], {
+				return window.URL.createObjectURL( new Blob( [ content ], {
 					type: type
 				} ) );
 
@@ -729,7 +846,7 @@
 		} // create the main THREE.Group() to be returned by the loader
 
 
-		parseScene( deformers, geometryMap, materialMap ) {
+		parseScene( deformers, geometryMap, materialMap, clips ) {
 
 			sceneGraph = new THREE.Group();
 			const modelMap = this.parseModels( deformers.skeletons, geometryMap, materialMap );
@@ -768,14 +885,30 @@
 
 					}
 
-					const transform = generateTransform( node.userData.transformData );
-					node.applyMatrix4( transform );
+					// A direct child of the new identity root, with no FBX
+					// transforms, needs no pivot/inheritance decomposition.
+					const data = node.userData.transformData;
+					if ( ! scope.fastScene || node.parent !== sceneGraph || ! node.isMesh ||
+						node.isSkinnedMesh || data.translation || data.rotation || data.scale ||
+						data.preRotation || data.postRotation || data.rotationOffset ||
+						data.rotationPivot || data.scalingOffset || data.scalingPivot ||
+						fbxTree.Objects.Model[ node.ID ].LookAtProperty !== undefined ) {
+
+						// Capture the exact local matrix before decomposition in the
+						// animation pass. Never reuse a live bone or a world matrix.
+						const matrices = node.isBone && scope.boneTransforms;
+						const saved = matrices && ! scope.forAnimation && matrices.get( node.ID );
+						const transform = saved ? new THREE.Matrix4().fromArray( saved ) : generateTransform( data );
+						if ( matrices && scope.forAnimation ) matrices.set( node.ID, transform.elements );
+						node.applyMatrix4( transform );
+
+					}
 					node.updateWorldMatrix();
 
 				}
 
 			} );
-			const animations = new AnimationParser().parse(); // if all the models where already combined in a single group, just return that
+			const animations = clips || new AnimationParser( this.fastAnimation ).parse(); // if all the models where already combined in a single group, just return that
 
 			if ( sceneGraph.children.length === 1 && sceneGraph.children[ 0 ].isGroup ) {
 
@@ -790,6 +923,26 @@
 
 
 		parseModels( skeletons, geometryMap, materialMap ) {
+
+			// A cluster can participate in multiple skins. Preserve the original
+			// skeleton and raw-bone ordering within each parent ID.
+			if ( this.fastTransfer ) {
+
+				this.boneIndex = new Map();
+				for ( const id in skeletons ) {
+
+					const skeleton = skeletons[ id ];
+					skeleton.rawBones.forEach( ( rawBone, i ) => {
+
+						let list = this.boneIndex.get( rawBone.ID );
+						if ( ! list ) this.boneIndex.set( rawBone.ID, list = [] );
+						list.push( { skeleton, rawBone, i } );
+
+					} );
+
+				}
+
+			}
 
 			const modelMap = new Map();
 			const modelNodes = fbxTree.Objects.Model;
@@ -850,37 +1003,40 @@
 		buildSkeleton( relationships, skeletons, id, name ) {
 
 			let bone = null;
-			relationships.parents.forEach( function ( parent ) {
+			const attach = ( skeleton, rawBone, i ) => {
 
-				for ( const ID in skeletons ) {
+				const subBone = bone;
+				bone = new THREE.Bone();
+				bone.matrixWorld.copy( rawBone.transformLink );
+				bone.name = name ? THREE.PropertyBinding.sanitizeNodeName( name ) : '';
+				bone.ID = id;
+				skeleton.bones[ i ] = bone;
+				if ( subBone !== null ) bone.add( subBone );
 
-					const skeleton = skeletons[ ID ];
-					skeleton.rawBones.forEach( function ( rawBone, i ) {
+			};
+			for ( const parent of relationships.parents ) {
 
-						if ( rawBone.ID === parent.ID ) {
+				if ( this.boneIndex ) {
 
-							const subBone = bone;
-							bone = new THREE.Bone();
-							bone.matrixWorld.copy( rawBone.transformLink ); // set name and id here - otherwise in cases where "subBone" is created it will not have a name / id
+					const matches = this.boneIndex.get( parent.ID );
+					if ( matches ) for ( const match of matches ) attach( match.skeleton, match.rawBone, match.i );
 
-							bone.name = name ? THREE.PropertyBinding.sanitizeNodeName( name ) : '';
-							bone.ID = id;
-							skeleton.bones[ i ] = bone; // In cases where a bone is shared between multiple meshes
-							// duplicate the bone here and and it as a child of the first bone
+				} else {
 
-							if ( subBone !== null ) {
+					for ( const ID in skeletons ) {
 
-								bone.add( subBone );
+						const skeleton = skeletons[ ID ];
+						skeleton.rawBones.forEach( ( rawBone, i ) => {
 
-							}
+							if ( rawBone.ID === parent.ID ) attach( skeleton, rawBone, i );
 
-						}
+						} );
 
-					} );
+					}
 
 				}
 
-			} );
+			}
 			return bone;
 
 		} // create a THREE.PerspectiveCamera or THREE.OrthographicCamera
@@ -1163,7 +1319,7 @@
 
 				} );
 				model = new THREE.SkinnedMesh( geometry, material );
-				model.normalizeSkinWeights();
+				if ( ! this.forAnimation ) model.normalizeSkinWeights();
 
 			} else {
 
@@ -1496,33 +1652,38 @@
 			const geo = new THREE.BufferGeometry();
 			if ( geoNode.attrName ) geo.name = geoNode.attrName;
 			const geoInfo = this.parseGeoNode( geoNode, skeleton );
-			const buffers = this.genBuffers( geoInfo );
-			const positionAttribute = new THREE.Float32BufferAttribute( buffers.vertex, 3 );
-			positionAttribute.applyMatrix4( preTransform );
+			const transformed = this.fastPrepare && ! skeleton && ! morphTargets.length &&
+				this.controlPointBuffers( geoInfo, preTransform );
+			const buffers = transformed || this.genBuffers( geoInfo );
+			// Typed outputs are freshly allocated and owned by this geometry.
+			const direct = this.fastBinary && buffers.vertex instanceof Float32Array;
+			const FloatAttribute = direct ? THREE.BufferAttribute : THREE.Float32BufferAttribute;
+			const IndexAttribute = direct ? THREE.BufferAttribute : THREE.Uint16BufferAttribute;
+			const positionAttribute = new FloatAttribute( buffers.vertex, 3 );
+			if ( ! transformed ) positionAttribute.applyMatrix4( preTransform );
 			geo.setAttribute( 'position', positionAttribute );
 			if ( buffers.colors.length > 0 ) {
-				geo.setAttribute( 'color', new THREE.Float32BufferAttribute( buffers.colors, 3 ) );
+				geo.setAttribute( 'color', new FloatAttribute( buffers.colors, 3 ) );
 				// --- 修复：从 buffers.alphas 读取数据，而不是 geoInfo ---
 				if ( buffers.alphas && buffers.alphas.length > 0 ) {
-					geo.setAttribute( 'alphaColor', new THREE.Float32BufferAttribute( buffers.alphas, 3 ) );
+					geo.setAttribute( 'alphaColor', new FloatAttribute( buffers.alphas, 3 ) );
 				}
 				// ---------------------------------------------------
 			}
 			if ( skeleton ) {
-				geo.setAttribute( 'skinIndex', new THREE.Uint16BufferAttribute( buffers.weightsIndices, 4 ) );
-				geo.setAttribute( 'skinWeight', new THREE.Float32BufferAttribute( buffers.vertexWeights, 4 ) ); 
+				geo.setAttribute( 'skinIndex', new IndexAttribute( buffers.weightsIndices, 4 ) );
+				geo.setAttribute( 'skinWeight', new FloatAttribute( buffers.vertexWeights, 4 ) );
 				geo.FBX_Deformer = skeleton;
 			}
 			if ( buffers.normal.length > 0 ) {
-				const normalMatrix = new THREE.Matrix3().getNormalMatrix( preTransform );
-				const normalAttribute = new THREE.Float32BufferAttribute( buffers.normal, 3 );
-				normalAttribute.applyNormalMatrix( normalMatrix );
+				const normalAttribute = new FloatAttribute( buffers.normal, 3 );
+				if ( ! transformed ) normalAttribute.applyNormalMatrix( new THREE.Matrix3().getNormalMatrix( preTransform ) );
 				geo.setAttribute( 'normal', normalAttribute );
 			}
 			buffers.uvs.forEach( function ( uvBuffer, i ) {
 				let name = 'uv' + ( i + 1 ).toString();
 				if ( i === 0 ) name = 'uv';
-				geo.setAttribute( name, new THREE.Float32BufferAttribute( buffers.uvs[ i ], 2 ) );
+				geo.setAttribute( name, new FloatAttribute( buffers.uvs[ i ], 2 ) );
 			} );
 			if ( geoInfo.material && geoInfo.material.mappingType !== 'AllSame' ) {
 				let prevMaterialIndex = buffers.materialIndex[ 0 ];
@@ -1619,6 +1780,28 @@
 		}
 
 		genBuffers( geoInfo ) {
+
+			// Already-triangulated static meshes need no per-face scratch arrays.
+			// Keep the original fan, color, skinning and material-group paths below.
+			if ( ! geoInfo.skeleton && ! geoInfo.color &&
+				( ! geoInfo.material || geoInfo.material.mappingType === 'AllSame' ) &&
+				geoInfo.vertexIndices.length >= 3 && geoInfo.vertexIndices.length % 3 === 0 &&
+				geoInfo.vertexIndices.every( ( v, i ) => ( v < 0 ) === ( i % 3 === 2 ) ) ) {
+
+				return this.triangleBuffers( geoInfo );
+
+			}
+
+			const staticFan = this.fastStatic && ! geoInfo.skeleton &&
+				( ! geoInfo.color || geoInfo.color.dataSize === 4 );
+			if ( ( staticFan || this.fastBinary && geoInfo.skeleton ) &&
+				( ! geoInfo.material || geoInfo.material.mappingType === 'AllSame' ) ) {
+
+				const buffers = this.fanBuffers( geoInfo );
+				if ( buffers ) return buffers;
+
+			}
+
 			const buffers = {
 				vertex: [],
 				normal: [],
@@ -1737,9 +1920,250 @@
 				}
 			} );
 			return buffers;
-		} // Generate data for a single face in a geometry. If the face is a quad then split it into 2 tris
+		}
 
 
+		// Count the original fan triangles before allocating final attributes.
+		// Only weights belong to control points. UVs, normals and colors may
+		// differ at every corner, including corners shared by adjacent faces.
+		fanBuffers( info ) {
+
+			const indices = info.vertexIndices, positions = info.vertexPositions;
+			const points = positions.length / 3;
+			if ( ! Number.isInteger( points ) ) return;
+			let start = 0, count = 0;
+			for ( let i = 0; i < indices.length; i ++ ) {
+
+				const raw = indices[ i ];
+				if ( ( raw | 0 ) !== raw || ( raw < 0 ? ~ raw : raw ) >= points ) return;
+				if ( raw >= 0 ) continue;
+				if ( i - start < 2 ) return;
+				count += 3 * ( i - start - 1 );
+				start = i + 1;
+
+			}
+
+			const layers = info.uv || [];
+			const stride = 36 + ( info.normal ? 12 : 0 ) + ( info.color ? 24 : 0 ) + layers.length * 8;
+			if ( start !== indices.length || ! count || count * stride + points * 4 > 128 * 1024 * 1024 ) return;
+
+			const vertex = new Float32Array( count * 3 );
+			const normal = info.normal ? new Float32Array( count * 3 ) : [];
+			const colors = info.color ? new Float32Array( count * 3 ) : [];
+			const alphas = info.color ? new Float32Array( count * 3 ) : [];
+			const uvs = layers.map( () => new Float32Array( count * 2 ) );
+			const vertexWeights = info.skeleton ? new Float32Array( count * 4 ) : [];
+			const weightsIndices = info.skeleton ? new Uint16Array( count * 4 ) : [];
+			const first = info.skeleton ? new Uint32Array( points ) : null;
+			let face = 0, out = 0, warned = false;
+
+			function emit( corner ) {
+
+				const raw = indices[ corner ], index = raw < 0 ? ~ raw : raw;
+				const p = index * 3, v = out * 3, w = out * 4;
+				vertex[ v ] = positions[ p ];
+				vertex[ v + 1 ] = positions[ p + 1 ];
+				vertex[ v + 2 ] = positions[ p + 2 ];
+				if ( info.color ) {
+
+					const c = getData( corner, face, index, info.color );
+					colors[ v ] = c[ 0 ];
+					colors[ v + 1 ] = c[ 1 ];
+					colors[ v + 2 ] = c[ 2 ];
+					alphas[ v ] = alphas[ v + 1 ] = alphas[ v + 2 ] = c.length === 4 ? c[ 3 ] : 1;
+
+				}
+				if ( info.normal ) {
+
+					const n = getData( corner, face, index, info.normal );
+					normal[ v ] = n[ 0 ];
+					normal[ v + 1 ] = n[ 1 ];
+					normal[ v + 2 ] = n[ 2 ];
+
+				}
+				for ( let layer = 0; layer < layers.length; layer ++ ) {
+
+					const uv = getData( corner, face, index, layers[ layer ] );
+					uvs[ layer ][ out * 2 ] = uv[ 0 ];
+					uvs[ layer ][ out * 2 + 1 ] = uv[ 1 ];
+
+				}
+				if ( ! first ) { out ++; return; }
+				const prev = first[ index ] - 1;
+				if ( prev >= 0 ) {
+
+					for ( let j = 0; j < 4; j ++ ) {
+
+						vertexWeights[ w + j ] = vertexWeights[ prev + j ];
+						weightsIndices[ w + j ] = weightsIndices[ prev + j ];
+
+					}
+
+				} else {
+
+					first[ index ] = w + 1;
+					const entries = info.weightTable[ index ];
+					if ( entries && entries.length > 4 ) {
+
+						if ( ! warned ) console.warn( 'THREE.FBXLoader: Vertex has more than 4 skinning weights assigned to vertex. Deleting additional weights.' );
+						warned = true;
+						// Keep double precision and the original strict comparison
+						// until selection is complete, including equal-weight ties.
+						const best = [ 0, 0, 0, 0 ];
+						for ( const entry of entries ) {
+
+							let weight = entry.weight, id = entry.id;
+							for ( let j = 0; j < 4; j ++ ) {
+
+								if ( weight > best[ j ] ) {
+
+									const old = best[ j ], oldId = weightsIndices[ w + j ];
+									best[ j ] = weight;
+									weightsIndices[ w + j ] = id;
+									weight = old;
+									id = oldId;
+
+								}
+
+							}
+
+						}
+						vertexWeights.set( best, w );
+
+					} else if ( entries ) {
+
+						for ( let j = 0; j < entries.length; j ++ ) {
+
+							vertexWeights[ w + j ] = entries[ j ].weight;
+							weightsIndices[ w + j ] = entries[ j ].id;
+
+						}
+
+					}
+
+				}
+				out ++;
+
+			}
+
+			start = 0;
+			for ( let end = 0; end < indices.length; end ++ ) {
+
+				if ( indices[ end ] >= 0 ) continue;
+				for ( let i = start + 2; i <= end; i ++ ) {
+
+					emit( start );
+					emit( i - 1 );
+					emit( i );
+
+				}
+				face ++;
+				start = end + 1;
+
+			}
+			return { vertex, normal, colors, alphas, uvs, vertexWeights, weightsIndices, materialIndex: [] };
+
+		}
+
+		// For direct triangle layers, transform each shared control point once.
+		// Round to Float32 before and after Three.js transforms just as in genGeometry.
+		// Keep the original corner order and independent, non-indexed attributes.
+		controlPointBuffers( info, transform ) {
+
+			const indices = info.vertexIndices;
+			const count = info.vertexPositions.length / 3;
+			if ( info.color || info.material || ! Number.isInteger( count ) || count === 0 ||
+				indices.length % 3 || indices.length < count * 2 || info.uv?.length !== 1 ) return;
+
+			const direct = ( layer, width ) => layer && layer.mappingType === 'ByVertice' &&
+				layer.referenceType === 'Direct' && layer.dataSize === width && layer.buffer.length === count * width;
+			if ( ! direct( info.normal, 3 ) || ! direct( info.uv[ 0 ], 2 ) ) return;
+
+			const point = new THREE.BufferAttribute( new Float32Array( info.vertexPositions ), 3 );
+			const direction = new THREE.BufferAttribute( new Float32Array( info.normal.buffer ), 3 );
+			point.applyMatrix4( transform );
+			direction.applyNormalMatrix( new THREE.Matrix3().getNormalMatrix( transform ) );
+			const positions = point.array, normals = direction.array, texcoords = info.uv[ 0 ].buffer;
+			const vertex = new Float32Array( indices.length * 3 );
+			const normal = new Float32Array( indices.length * 3 );
+			const uv = new Float32Array( indices.length * 2 );
+			for ( let i = 0; i < indices.length; ++ i ) {
+
+				const raw = indices[ i ];
+				if ( ! Number.isInteger( raw ) || ( raw < 0 ) !== ( i % 3 === 2 ) ) return;
+				const index = raw < 0 ? ~ raw : raw;
+				if ( index < 0 || index >= count ) return;
+				const src = index * 3, dst = i * 3;
+				vertex[ dst ] = positions[ src ];
+				vertex[ dst + 1 ] = positions[ src + 1 ];
+				vertex[ dst + 2 ] = positions[ src + 2 ];
+				normal[ dst ] = normals[ src ];
+				normal[ dst + 1 ] = normals[ src + 1 ];
+				normal[ dst + 2 ] = normals[ src + 2 ];
+				uv[ i * 2 ] = texcoords[ index * 2 ];
+				uv[ i * 2 + 1 ] = texcoords[ index * 2 + 1 ];
+
+			}
+			return { vertex, normal, uvs: [ uv ], colors: [] };
+
+		}
+
+		triangleBuffers( info ) {
+
+			const count = info.vertexIndices.length;
+			// A direct control-point layer needs no per-corner mapping or
+			// shared scratch buffer. Preserve the indexed path for seams.
+			const byPoint = layer => layer.mappingType === 'ByVertice' && layer.referenceType === 'Direct';
+			const pointNormal = this.fastStatic && info.normal && byPoint( info.normal ) && info.normal.dataSize === 3;
+			const pointUV = this.fastStatic && info.uv?.length === 1 && byPoint( info.uv[ 0 ] ) && info.uv[ 0 ].dataSize === 2;
+			const vertex = new Float32Array( count * 3 );
+			const normal = info.normal ? new Float32Array( count * 3 ) : [];
+			const uvs = ( info.uv || [] ).map( () => new Float32Array( count * 2 ) );
+
+			for ( let i = 0; i < count; i ++ ) {
+
+				const raw = info.vertexIndices[ i ];
+				const index = raw < 0 ? ~ raw : raw;
+				const face = Math.floor( i / 3 );
+				const p = index * 3;
+				vertex[ 3 * i ] = info.vertexPositions[ p ];
+				vertex[ 3 * i + 1 ] = info.vertexPositions[ p + 1 ];
+				vertex[ 3 * i + 2 ] = info.vertexPositions[ p + 2 ];
+				if ( pointNormal ) {
+
+					normal[ 3 * i ] = info.normal.buffer[ p ];
+					normal[ 3 * i + 1 ] = info.normal.buffer[ p + 1 ];
+					normal[ 3 * i + 2 ] = info.normal.buffer[ p + 2 ];
+
+				} else if ( info.normal ) {
+
+					const n = getData( i, face, index, info.normal );
+					normal[ 3 * i ] = n[ 0 ];
+					normal[ 3 * i + 1 ] = n[ 1 ];
+					normal[ 3 * i + 2 ] = n[ 2 ];
+
+				}
+				if ( pointUV ) {
+
+					uvs[ 0 ][ 2 * i ] = info.uv[ 0 ].buffer[ 2 * index ];
+					uvs[ 0 ][ 2 * i + 1 ] = info.uv[ 0 ].buffer[ 2 * index + 1 ];
+					continue;
+
+				}
+				for ( let layer = 0; layer < uvs.length; layer ++ ) {
+
+					const uv = getData( i, face, index, info.uv[ layer ] );
+					uvs[ layer ][ 2 * i ] = uv[ 0 ];
+					uvs[ layer ][ 2 * i + 1 ] = uv[ 1 ];
+
+				}
+
+			}
+			return { vertex, normal, uvs, colors: [] };
+
+		}
+
+		// Fan triangulation for a single face, including quads.
 		genFace( buffers, geoInfo, facePositionIndexes, materialIndex, faceNormals, faceColors, faceAlphas, faceUVs, faceWeights, faceWeightIndices, faceLength ) {
 			for ( let i = 2; i < faceLength; i ++ ) {
 				buffers.vertex.push( geoInfo.vertexPositions[ facePositionIndexes[ 0 ] ] );
@@ -2078,6 +2502,12 @@
 
 	class AnimationParser {
 
+		constructor( fastAnimation = false ) {
+
+			this.fastAnimation = fastAnimation;
+
+		}
+
 		// take raw animation clips and turn them into three.js animation clips
 		parse() {
 
@@ -2154,11 +2584,22 @@
 			// times: [0], positions [7.23538335023477e-7, 93.67518615722656, -0.9982695579528809]
 			// this shows up in nearly every FBX file, and generally time array is length > 100
 
+			// Shared times are read-only. interpolateRotations replaces an
+			// individual curve's array (inject returns a fresh array).
+			let lastTicks, seconds;
 			for ( const nodeID in rawCurves ) {
+
+				const ticks = rawCurves[ nodeID ].KeyTime.a;
+				if ( ! this.fastAnimation || ticks !== lastTicks ) {
+
+					seconds = ticks.map( convertFBXTimeToSeconds );
+					lastTicks = ticks;
+
+				}
 
 				const animationCurve = {
 					id: rawCurves[ nodeID ].id,
-					times: rawCurves[ nodeID ].KeyTime.a.map( convertFBXTimeToSeconds ),
+					times: seconds,
 					values: rawCurves[ nodeID ].KeyValueFloat.a
 				};
 				const relationships = connections.get( animationCurve.id );
@@ -2199,6 +2640,17 @@
 
 			const rawLayers = fbxTree.Objects.AnimationLayer;
 			const layersMap = new Map();
+			const transforms = new Map();
+			// A shared bone can occur more than once. The original traversal
+			// updates its matrix on every hit but its order only with transformData.
+			sceneGraph.traverse( child => {
+
+				const entry = transforms.get( child.ID ) || {};
+				entry.transform = child.matrix;
+				if ( child.userData.transformData ) entry.eulerOrder = child.userData.transformData.eulerOrder;
+				transforms.set( child.ID, entry );
+
+			} );
 
 			for ( const nodeID in rawLayers ) {
 
@@ -2243,16 +2695,7 @@
 											initialRotation: [ 0, 0, 0 ],
 											initialScale: [ 1, 1, 1 ]
 										};
-										sceneGraph.traverse( function ( child ) {
-
-											if ( child.ID === rawModel.id ) {
-
-												node.transform = child.matrix;
-												if ( child.userData.transformData ) node.eulerOrder = child.userData.transformData.eulerOrder;
-
-											}
-
-										} );
+										Object.assign( node, transforms.get( rawModel.id ) );
 										if ( ! node.transform ) node.transform = new THREE.Matrix4(); // if the animated model is pre rotated, we'll have to apply the pre rotations to every
 										// animation value as well
 
@@ -2339,11 +2782,11 @@
 
 		addClip( rawClip ) {
 
-			let tracks = [];
+			const tracks = [];
 			const scope = this;
 			rawClip.layer.forEach( function ( rawTracks ) {
 
-				tracks = tracks.concat( scope.generateTracks( rawTracks ) );
+				tracks.push( ...scope.generateTracks( rawTracks ) );
 
 			} );
 			return new THREE.AnimationClip( rawClip.name, - 1, tracks );
@@ -2393,10 +2836,48 @@
 
 		}
 
-		generateVectorTrack( modelName, curves, initialValue, type ) {
+		// Use the original sort + first-match lookup for staggered keys,
+		// duplicates or unordered input. Test after rotation interpolation.
+		alignedValues( { x, y, z }, initial ) {
+
+			const times = ( x || y || z ).times;
+			const count = times.length;
+			if ( ! count || ( x && x.times.length !== count ) ||
+				( y && y.times.length !== count ) || ( z && z.times.length !== count ) ) return;
+
+			const values = new Array( count * 3 );
+			for ( let i = 0; i < count; ++ i ) {
+
+				const t = times[ i ];
+				if ( ! Number.isFinite( t ) || ( i && t <= times[ i - 1 ] ) ||
+					( x && x.times[ i ] !== t ) || ( y && y.times[ i ] !== t ) || ( z && z.times[ i ] !== t ) ) return;
+				values[ i * 3 ] = x ? x.values[ i ] : initial[ 0 ];
+				values[ i * 3 + 1 ] = y ? y.values[ i ] : initial[ 1 ];
+				values[ i * 3 + 2 ] = z ? z.values[ i ] : initial[ 2 ];
+
+			}
+			return { times, values };
+
+		}
+
+		trackSamples( curves, initialValue ) {
+
+			if ( this.fastAnimation ) {
+
+				const aligned = this.alignedValues( curves, initialValue );
+				if ( aligned ) return aligned;
+
+			}
 
 			const times = this.getTimesForAllAxes( curves );
 			const values = this.getKeyframeTrackValues( times, curves, initialValue );
+			return { times, values };
+
+		}
+
+		generateVectorTrack( modelName, curves, initialValue, type ) {
+
+			const { times, values } = this.trackSamples( curves, initialValue );
 			return new THREE.VectorKeyframeTrack( modelName + '.' + type, times, values );
 
 		}
@@ -2424,8 +2905,7 @@
 
 			}
 
-			const times = this.getTimesForAllAxes( curves );
-			const values = this.getKeyframeTrackValues( times, curves, initialValue );
+			const { times, values } = this.trackSamples( curves, initialValue );
 
 			if ( preRotation !== undefined ) {
 
@@ -2933,11 +3413,40 @@
 	} // Parse an FBX file in Binary format
 
 
+	// Small, separately compressed arrays are common in skin and animation data.
+	// BinaryReader copies numeric values into JS arrays before the next inflate.
+	const inflateScratch = new Uint8Array( 256 * 1024 );
+
 	class BinaryParser {
+
+		// Keep at most one span of the current input. Equal length alone is
+		// insufficient: even one different byte must take the normal path.
+		sameKeyTime( bytes, count ) {
+
+			const last = this.lastKeyTime;
+			if ( ! last || last.ticks.length !== count || last.bytes.length !== bytes.length ) return false;
+			for ( let i = 0; i < bytes.length; ++ i ) {
+
+				if ( last.bytes[ i ] !== bytes[ i ] ) return false;
+
+			}
+			return true;
+
+		}
 
 		parse( buffer ) {
 
+			this.lastKeyTime = undefined;
+			this.geometryArrays = this.fastStatic ? new Map() : null;
 			const reader = new BinaryReader( buffer );
+			if ( this.fastBinary ) {
+
+				reader.fastBinary = true;
+				reader.bytes = new Uint8Array( buffer );
+				reader.strings = new Array( 2048 );
+
+			}
+
 			reader.skip( 23 ); // skip magic 23 bytes
 
 			const version = reader.getUint32();
@@ -2985,7 +3494,39 @@
 		} // recursively parse nodes until the end of the file is reached
 
 
-		parseNode( reader, version ) {
+		// Only prepare() discards these objects after building meshes and clips.
+		// GeometryParser ignores Line (not NurbsCurve). AnimationParser consumes
+		// KeyTime and KeyValueFloat, but none of the following tangent metadata.
+		unusedArray( reader, parent, kind, name, end ) {
+
+			if ( parent === 'Geometry' ) {
+
+				if ( kind === 'Line' ? name !== 'Points' && name !== 'PointsIndex' :
+					kind !== 'Mesh' || name !== 'Edges' ) return false;
+
+			} else if ( parent !== 'AnimationCurve' ||
+				( name !== 'KeyAttrFlags' && name !== 'KeyAttrDataFloat' && name !== 'KeyAttrRefCount' ) ) {
+
+				return false;
+
+			}
+
+			// Skip only a single, self-contained numeric array. Other encodings,
+			// children and unrecognised layouts must use the regular parser.
+			const start = reader.getOffset();
+			if ( start + 13 > end || end > reader.size() ) return false;
+			const type = reader.dv.getUint8( start );
+			const width = type === 100 ? 8 : type === 105 || type === 102 ? 4 : 0;
+			const encoding = reader.dv.getUint32( start + 5, true );
+			const length = reader.dv.getUint32( start + 9, true );
+			if ( ! width || encoding > 1 || start + 13 + length !== end ||
+				( encoding === 0 && reader.dv.getUint32( start + 1, true ) * width !== length ) ) return false;
+			reader.skip( end - start );
+			return true;
+
+		}
+
+		parseNode( reader, version, parent, kind ) {
 
 			const node = {}; // The first three data sizes depends on version.
 
@@ -2997,11 +3538,12 @@
 			const name = reader.getString( nameLen ); // Regards this node as NULL-record if endOffset is zero
 
 			if ( endOffset === 0 ) return null;
+			if ( this.fastPrepare && numProperties === 1 && this.unusedArray( reader, parent, kind, name, endOffset ) ) return null;
 			const propertyList = [];
 
 			for ( let i = 0; i < numProperties; i ++ ) {
 
-				propertyList.push( this.parseProperty( reader ) );
+				propertyList.push( this.parseProperty( reader, name ) );
 
 			} // Regards the first three elements in propertyList as id, attrName, and attrType
 
@@ -3015,7 +3557,7 @@
 
 			while ( endOffset > reader.getOffset() ) {
 
-				const subNode = this.parseNode( reader, version );
+				const subNode = this.parseNode( reader, version, name, attrType );
 				if ( subNode !== null ) this.parseSubNode( name, node, subNode );
 
 			}
@@ -3138,9 +3680,10 @@
 
 		}
 
-		parseProperty( reader ) {
+		parseProperty( reader, nodeName ) {
 
-			const type = reader.getString( 1 );
+			// Binary property tags are single ASCII bytes, not UTF-8 names.
+			const type = String.fromCharCode( reader.getUint8() );
 			let length;
 
 			switch ( type ) {
@@ -3162,6 +3705,7 @@
 
 				case 'R':
 					length = reader.getUint32();
+					if ( this.imageViews && nodeName === 'Content' ) return reader.getBytes( length );
 					return reader.getArrayBuffer( length );
 
 				case 'S':
@@ -3212,9 +3756,48 @@
 
 					}
 
-					const data = fflate.unzlibSync( new Uint8Array( reader.getArrayBuffer( compressedLength ) ) ); // eslint-disable-line no-undef
+					const compressed = reader.getBytes( compressedLength );
+					const keyTime = this.fastAnimation && type === 'l' && nodeName === 'KeyTime' && encoding === 1;
+					if ( keyTime && this.sameKeyTime( compressed, arrayLength ) ) return this.lastKeyTime.ticks;
+
+					// Exporters often repeat topology and UVs across independent
+					// meshes. Remember only the last small payload of each kind
+					// in this file. Return a separate array even on exact matches.
+					const reusable = this.geometryArrays && encoding === 1 && arrayLength <= 65536 &&
+						( nodeName === 'PolygonVertexIndex' && type === 'i' ||
+						  nodeName === 'UV' && ( type === 'd' || type === 'f' ) );
+					if ( reusable ) {
+
+						const last = this.geometryArrays.get( nodeName );
+						if ( last && last.type === type && last.values.length === arrayLength &&
+							last.bytes.length === compressedLength ) {
+
+							let i = 0;
+							while ( i < compressedLength && last.bytes[ i ] === compressed[ i ] ) i ++;
+							if ( i === compressedLength ) return last.values.slice();
+
+						}
+
+					}
+					const width = type === 'd' || type === 'l' ? 8 : type === 'i' || type === 'f' ? 4 : 1;
+					const bytes = arrayLength * width;
+					// Leave room for one extra byte to detect overlong output. Do not
+					// allocate arbitrarily large buffers based on a file header.
+					const out = bytes < inflateScratch.length ? inflateScratch :
+						bytes <= 16 * 1024 * 1024 ? new Uint8Array( bytes + 1 ) : undefined;
+					const data = fflate.unzlibSync( compressed, { out } ); // eslint-disable-line no-undef
+					if ( data.length !== bytes ) throw new Error( 'THREE.FBXLoader: Invalid compressed array size.' );
 
 					const reader2 = new BinaryReader( data.buffer );
+					reader2.fastBinary = this.fastBinary;
+					if ( reusable ) {
+
+						const values = type === 'i' ? reader2.getInt32Array( arrayLength ) :
+							type === 'd' ? reader2.getFloat64Array( arrayLength ) : reader2.getFloat32Array( arrayLength );
+						this.geometryArrays.set( nodeName, { type, bytes: compressed, values } );
+						return values;
+
+					}
 
 					switch ( type ) {
 
@@ -3232,7 +3815,9 @@
 							return reader2.getInt32Array( arrayLength );
 
 						case 'l':
-							return reader2.getInt64Array( arrayLength );
+							const ticks = reader2.getInt64Array( arrayLength );
+							if ( keyTime ) this.lastKeyTime = { bytes: compressed, ticks };
+							return ticks;
 
 					}
 
@@ -3244,6 +3829,8 @@
 		}
 
 	}
+
+	const binaryTextDecoder = new TextDecoder();
 
 	class BinaryReader {
 
@@ -3320,7 +3907,19 @@
 
 		}
 
+		// Fill the entire allocation so V8 can serialize these as dense
+		// arrays on every cache hit, without per-element property keys.
 		getInt32Array( size ) {
+
+			// Preserve plain arrays (and FP64), including unaligned FBX payloads.
+			if ( this.fastBinary && size >= 256 && size <= 2097152 && this.offset + size * 4 <= this.dv.byteLength ) {
+
+				const values = new Array( size ).fill( 0 );
+				for ( let i = 0; i < size; i ++ ) values[ i ] = this.dv.getInt32( this.offset + i * 4, this.littleEndian );
+				this.offset += size * 4;
+				return values;
+
+			}
 
 			const a = [];
 
@@ -3423,6 +4022,16 @@
 
 		getFloat32Array( size ) {
 
+			// Preserve plain arrays (and FP64), including unaligned FBX payloads.
+			if ( this.fastBinary && size >= 256 && size <= 2097152 && this.offset + size * 4 <= this.dv.byteLength ) {
+
+				const values = new Array( size ).fill( 0 );
+				for ( let i = 0; i < size; i ++ ) values[ i ] = this.dv.getFloat32( this.offset + i * 4, this.littleEndian );
+				this.offset += size * 4;
+				return values;
+
+			}
+
 			const a = [];
 
 			for ( let i = 0; i < size; i ++ ) {
@@ -3445,6 +4054,16 @@
 
 		getFloat64Array( size ) {
 
+			// Preserve plain arrays (and FP64), including unaligned FBX payloads.
+			if ( this.fastBinary && size >= 256 && size <= 2097152 && this.offset + size * 8 <= this.dv.byteLength ) {
+
+				const values = new Array( size ).fill( 0 );
+				for ( let i = 0; i < size; i ++ ) values[ i ] = this.dv.getFloat64( this.offset + i * 8, this.littleEndian );
+				this.offset += size * 8;
+				return values;
+
+			}
+
 			const a = [];
 
 			for ( let i = 0; i < size; i ++ ) {
@@ -3465,20 +4084,53 @@
 
 		}
 
+		// Short-lived views for synchronous decoding or worker image offsets.
+		getBytes( size ) {
+
+			const bytes = new Uint8Array( this.dv.buffer, this.offset, size );
+			this.offset += size;
+			return bytes;
+
+		}
+
 		getString( size ) {
 
-			// note: safari 9 doesn't support Uint8Array.indexOf; create intermediate array instead
-			let a = [];
+			if ( size === 0 ) return '';
+			if ( this.strings && size <= 64 && this.offset + size <= this.bytes.length ) {
 
-			for ( let i = 0; i < size; i ++ ) {
+				// Bounded to one reader. The slot is only a hint: compare every raw
+				// byte (including NUL suffixes) before reusing a decoded string.
+				const bytes = this.bytes, start = this.offset;
+				const slot = ( size * 131 + bytes[ start ] * 31 + bytes[ start + ( size >> 1 ) ] * 7 + bytes[ start + size - 1 ] ) & 2047;
+				const hit = this.strings[ slot ];
+				if ( hit && hit.size === size ) {
 
-				a[ i ] = this.getUint8();
+					let i = 0;
+					while ( i < size && bytes[ start + i ] === bytes[ hit.start + i ] ) i ++;
+					if ( i === size ) {
+
+						this.offset += size;
+						return hit.value;
+
+					}
+
+				}
+
+				const value = this.decodeString( size );
+				this.strings[ slot ] = { start, size, value };
+				return value;
 
 			}
 
-			const nullByte = a.indexOf( 0 );
-			if ( nullByte >= 0 ) a = a.slice( 0, nullByte );
-			return THREE.LoaderUtils.decodeText( new Uint8Array( a ) );
+			return this.decodeString( size );
+
+		}
+
+		decodeString( size ) {
+
+			const bytes = this.getBytes( size );
+			const end = bytes.indexOf( 0 );
+			return binaryTextDecoder.decode( end === - 1 ? bytes : bytes.subarray( 0, end ) );
 
 		}
 

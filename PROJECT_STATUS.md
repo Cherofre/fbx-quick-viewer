@@ -1,5 +1,9 @@
 ## Current Snapshot
 
+The v1.0.9 Windows x64 build on `release/v1.0.9` passed regression and isolated package checks. See [release notes](RELEASE_NOTES_v1.0.9_CN.md) and [verification scope](docs/v1.0.9-validation.md). No in-place installation was performed.
+
+## Previous snapshot · v1.0.8
+
 - Last Updated: 2026-08-11
 - Branch: `fix/v1.0.8-update-download-retry`, created from the committed v1.0.8 update-check and search-clear work.
 - Worktree: The focused packaged-logger `EPIPE` fix and regression coverage are verified on top of the committed update-download hardening; `dist/` remains ignored.

@@ -373,6 +373,10 @@
             position: relative; /* 🟢 关键：它是子元素定位的基准 */
             border-radius: 4px; 
             transition: transform 0.1s; }
+        .grid-item.lazy-card {
+            content-visibility: auto;
+            contain-intrinsic-block-size: 140px;
+        }
         .grid-item:hover { background: #3e3e3e; transform: translateY(-2px); border-color: #666; }
         .grid-item.active { border: 2px solid #007acc; background: #2d2d2d; }
         .thumb-img { 
@@ -517,6 +521,13 @@
             display: flex;             /* 变成弹性布局 */
             justify-content: space-between; /*以此让星星靠右 */
             align-items: center;
+        }
+        /* Use the star's line height plus row padding and border until a group is laid out. */
+        .file-list-group {
+            font-size: 16px;
+            line-height: 1.4;
+            content-visibility: auto;
+            contain-intrinsic-block-size: auto calc(var(--rows) * (1lh + 17px));
         }
         .file-name-span {
             flex: 1;
@@ -984,6 +995,8 @@
 <script src="libs/OrbitControls.js"></script>
 <script src="libs/fflate.min.js"></script>
 <script src="libs/FBXLoader.js"></script>
+<script src="libs/FBXPreviewLoader.js"></script>
+<script src="libs/FBXPreviewBatch.js"></script>
 <script src="libs/DDSLoader.js"></script>
 <script src="libs/TGALoader.js"></script>
 <script src="libs/VertexNormalsHelper.js"></script>
@@ -1519,8 +1532,8 @@
                 const offset = new THREE.Vector3().copy(this.mainCamera.position).sub(this.mainControls.target);
                 offset.normalize();
                 this.camera.position.copy(offset).multiplyScalar(2.5);
-                this.camera.lookAt(0, 0, 0);
                 this.camera.up.copy(this.mainCamera.up);
+                this.camera.lookAt(0, 0, 0);
                 this.render();
             }
 
@@ -2045,7 +2058,10 @@
         let thumbnailCache = new Map();
         let thumbQueue = [];
         let isThumbProcessing = false;
-        let thumbRenderer, thumbScene, thumbCamera, thumbLoader;
+        const THUMB_LOAD_LIMIT = 2;
+        let activeThumbLoads = 0;
+        let thumbnailRequests = new WeakMap();
+        let thumbRenderer, thumbScene, thumbCamera, thumbLoader, thumbClayMaterial;
         let totalThumbCount = 0;
         let processedThumbCount = 0;
         let thumbnailObserver = null;
@@ -2578,17 +2594,136 @@
             };
         }
 
+        // Keep each row in the DOM for keyboard navigation, badges and native drag.
+        const fileListRows = document.getElementById('file-list').getElementsByClassName('file-item');
+        const LIST_GROUP_SIZE = 32;
+        const fileRowTemplate = document.createElement('div');
+        fileRowTemplate.className = 'file-item';
+        fileRowTemplate.innerHTML = `
+            <span class="item-drag-affordance" aria-hidden="true">⠿</span>
+            <span class="file-name-span"></span>
+            <span class="fav-icon">★</span>
+            <button class="item-actions-button" type="button" title="更多操作">⋯</button>
+        `;
+
+        function createFileRow(item, index, badge = renderUVBadge(item)) {
+            const div = fileRowTemplate.cloneNode(true);
+            div.dataset.index = index;
+            const [, name, starBtn, actionBtn] = div.children;
+            name.textContent = (item.isTemporary ? '[临时] ' : '') + item.name;
+            if (badge) starBtn.insertAdjacentHTML('beforebegin', badge);
+            if (item.isTemporary) {
+                starBtn.remove();
+            } else {
+                if (favoriteSet.has(item.relativePath)) starBtn.classList.add('active');
+                starBtn.onclick = event => toggleFavorite(event, item.relativePath);
+            }
+            actionBtn.setAttribute('aria-label', `${item.name} 的更多操作`);
+            actionBtn.onclick = (event) => openItemActions(event, index, false);
+            attachFbxDrag(div, item);
+            div.oncontextmenu = (event) => showFileContextMenu(event, index, false);
+            div.title = currentSortType === 'date' && item.date
+                ? `${item.relativePath}\n修改时间: ${new Date(item.date).toLocaleString()}`
+                : item.relativePath;
+            // A reused row must select the object from the latest scan.
+            div.onclick = () => selectFile(currentDisplayList[index], index, div);
+            return div;
+        }
+
+        // Keep at most two recent full desktop lists. Search results, temporary
+        // drops and very large folders use the normal, uncached renderer.
+        const recentLists = new Map();
+        const changedBadgeGroups = new WeakSet();
+
+        function matchesListGroup(group, items, start, count) {
+            if (!group || group.rows.length !== count || changedBadgeGroups.has(group.node)) return false;
+            return group.rows.every((row, offset) => {
+                const item = items[start + offset];
+                return row.path === item.fullPath && row.relative === item.relativePath &&
+                    row.name === item.name && row.date === item.date &&
+                    row.favorite === favoriteSet.has(item.relativePath) && row.badge === renderUVBadge(item);
+            });
+        }
+
+        function renderListRows(listEl, items) {
+            if (items.length <= LIST_GROUP_SIZE) {
+                listEl.replaceChildren(...items.map((item, i) => createFileRow(item, i)));
+                return;
+            }
+            const cacheable = isElectron && currentBasePath && !temporaryDroppedFbxItem &&
+                items.length === allFilesData.length && items.length <= 4096;
+            const previous = cacheable && recentLists.get(currentBasePath);
+            const groups = [];
+            for (let start = 0; start < items.length; start += LIST_GROUP_SIZE) {
+                const count = Math.min(LIST_GROUP_SIZE, items.length - start);
+                const cached = previous && previous.sort === currentSortType && previous.groups[groups.length];
+                if (matchesListGroup(cached, items, start, count)) {
+                    cached.node.querySelector('.file-item.active')?.classList.remove('active');
+                    groups.push(cached);
+                    continue;
+                }
+                const node = document.createElement('div');
+                node.className = 'file-list-group';
+                node.style.setProperty('--rows', count);
+                const rows = [];
+                for (let index = start; index < start + count; index++) {
+                    const item = items[index];
+                    const badge = renderUVBadge(item);
+                    node.appendChild(createFileRow(item, index, badge));
+                    if (cacheable) rows.push({ path: item.fullPath, relative: item.relativePath, name: item.name,
+                        date: item.date, favorite: favoriteSet.has(item.relativePath), badge });
+                }
+                groups.push({ node, rows });
+            }
+            if (cacheable) {
+                recentLists.delete(currentBasePath);
+                recentLists.set(currentBasePath, { sort: currentSortType, groups });
+                if (recentLists.size > 2) recentLists.delete(recentLists.keys().next().value);
+            }
+            if (listEl.childElementCount !== groups.length || groups.some(g => g.node.parentNode !== listEl)) {
+                listEl.replaceChildren(...groups.map(g => g.node));
+            }
+        }
+
+        function createGridTemplate() {
+            const card = document.createElement('div');
+            card.className = 'grid-item';
+            const star = document.createElement('div');
+            star.className = 'grid-fav-icon';
+            star.textContent = '★';
+            const img = document.createElement('img');
+            img.className = 'thumb-img';
+            img.src = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MCIgaGVpZ2h0PSI1MCIgdmlld0JveD0iMCAwIDUwIDUwIj48dGV4dCB4PSI1MCUiIHk9IjUwJSIgZHk9Ii4zZW0iIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM1NTUiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjgiPkZCWDwvdGV4dD48L3N2Zz4=';
+            const name = document.createElement('div');
+            name.className = 'thumb-name';
+            const dragAffordance = document.createElement('div');
+            dragAffordance.className = 'item-drag-affordance';
+            dragAffordance.textContent = '拖到 Max';
+            dragAffordance.setAttribute('aria-hidden', 'true');
+            const actions = document.createElement('button');
+            actions.className = 'item-actions-button';
+            actions.type = 'button';
+            actions.textContent = '⋯';
+            actions.title = '更多操作';
+            card.append(star, img, name, dragAffordance, actions);
+            return card;
+        }
+        const gridTemplate = createGridTemplate();
+
         function renderFileList() {
             const listEl = document.getElementById('file-list');
             const gridEl = document.getElementById('file-grid');
             const searchVal = document.getElementById('search-input').value.trim().toLowerCase();
             const isUVSearch = isUVMetadataSearchQuery(searchVal);
             if (!isGridView || isUVSearch) queueUVMetadataDetectionForItems(allFilesData, isUVSearch);
-            listEl.innerHTML = ''; gridEl.innerHTML = '';
+            // A new grid invalidates late cache responses and loads, even for the same path.
+            thumbnailRequests = new WeakMap();
+            const atTop = isGridView && gridEl.scrollTop === 0;
+            gridEl.replaceChildren();
             resetThumbnailObserver();
             
             // 1. 先过滤搜索词
-            let filtered = allFilesData.filter(item => doesItemMatchSearch(item, searchVal));
+            let filtered = searchVal ? allFilesData.filter(item => doesItemMatchSearch(item, searchVal)) : allFilesData.slice();
             // 🟢 2. 处理收藏筛选
             if (isFavFilterOnly) {
                 filtered = filtered.filter(item => favoriteSet.has(item.relativePath));
@@ -2621,6 +2756,8 @@
             currentDisplayList = filtered;
             currentSelectedIndex = -1;
             thumbQueue = [];
+            processedThumbCount = 0;
+            totalThumbCount = 0;
             if (filtered.length === 0) {
                 const emptyText = isUVSearch && hasPendingUVMetadataDetection() ? '正在识别 UV 通道…' : '没有找到文件';
                 listEl.innerHTML = `<div style="padding:15px; color:#777; text-align:center;">${emptyText}</div>`;
@@ -2634,103 +2771,56 @@
             } else if (progressEl && !isThumbProcessing && !isScanningFolder) {
                 progressEl.innerText = "";
             }
-            filtered.forEach((item, index) => {
-                const isFav = favoriteSet.has(item.relativePath);
-                const favClass = isFav ? 'active' : '';
-                // --- List View (列表模式) ---
-                const div = document.createElement('div');
-                div.className = 'file-item';
-                
-                // 1. 生成 HTML (注意：这里把 onclick 删掉了，加上了 id 用于定位，或者直接用类名)
-                div.innerHTML = `
-                    <span class="item-drag-affordance" aria-hidden="true">⠿</span>
-                    <span class="file-name-span">${item.isTemporary ? '[临时] ' : ''}${item.name}</span>
-                    ${renderUVBadge(item)}
-                    ${item.isTemporary ? '' : `<span class="fav-icon ${favClass}">★</span>`}
-                    <button class="item-actions-button" type="button" aria-label="更多操作" title="更多操作">⋯</button>
-                `;
-                // 2. 🟢 关键修复：使用 JS 直接绑定点击事件，完美避开所有转义字符问题
-                const starBtn = div.querySelector('.fav-icon');
-                if (starBtn) {
-                    starBtn.onclick = (e) => {
-                        toggleFavorite(e, item.relativePath);
-                    };
-                }
-                const actionBtn = div.querySelector('.item-actions-button');
-                actionBtn.setAttribute('aria-label', `${item.name} 的更多操作`);
-                actionBtn.onclick = (event) => openItemActions(event, index, false);
-                
-                div.dataset.index = index;
-                attachFbxDrag(div, item);
-                div.oncontextmenu = (event) => showFileContextMenu(event, index, false);
-                if (currentSortType === 'date' && item.date) {
-                    const dateStr = new Date(item.date).toLocaleString();
-                    div.title = `${item.relativePath}\n修改时间: ${dateStr}`;
-                } else { div.title = item.relativePath; }
-                
-                // 注意：点击事件绑定在 div 上，星星的点击事件在 HTML 里已经通过 onclick 绑定并阻止冒泡了
-                div.onclick = () => { selectFile(item, index, div); };
-                listEl.appendChild(div);
-                // --- Grid View (缩略图模式) ---
-                if(isGridView) {
-                    const gi = document.createElement('div'); gi.className='grid-item';
+            if (isGridView) {
+                listEl.replaceChildren();
+                // Estimate using the CSS minimum width (100), card height (142), gap and padding (10).
+                // Only front-load the top rows. The observer handles scrolling and any extra rows.
+                const eagerCount = canAutoGenerateThumbnails ? filtered.length : atTop
+                    ? Math.max(1, Math.floor((gridEl.clientWidth - 10) / 110)) * Math.ceil((gridEl.clientHeight - 10) / 152)
+                    : 0;
+                const fragment = document.createDocumentFragment();
+                filtered.forEach((item, index) => {
+                    const gi = gridTemplate.cloneNode(true);
+                    if (!canAutoGenerateThumbnails) gi.classList.add('lazy-card');
+                    const [favBtn, img, nm, , actionBtn] = gi.children;
                     const thumbnailKey = getThumbnailCacheKey(item);
-                    
-                    // 🟢 新增：右上角的星星
-                    const favBtn = document.createElement('div');
-                    favBtn.className = `grid-fav-icon ${favClass}`;
-                    favBtn.innerHTML = '★';
-                    favBtn.style.display = item.isTemporary ? 'none' : '';
-                    favBtn.onclick = (e) => toggleFavorite(e, item.relativePath);
-                    const img = document.createElement('img'); img.className='thumb-img'; img.id='thumb-'+index; img.dataset.relativePath = item.relativePath;
+                    if (favoriteSet.has(item.relativePath)) favBtn.classList.add('active');
+                    if (item.isTemporary) favBtn.style.display = 'none';
+                    favBtn.onclick = e => toggleFavorite(e, item.relativePath);
+                    img.id = 'thumb-' + index;
+                    img.dataset.relativePath = item.relativePath;
                     img.dataset.thumbnailKey = thumbnailKey;
-                    img.src = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MCIgaGVpZ2h0PSI1MCIgdmlld0JveD0iMCAwIDUwIDUwIj48dGV4dCB4PSI1MCUiIHk9IjUwJSIgZHk9Ii4zZW0iIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM1NTUiIGZvbnQtZmFtaWx5PSJzYW5zLXNlcmlmIiBmb250LXNpemU9IjgiPkZCWDwvdGV4dD48L3N2Zz4=';
-                    const nm = document.createElement('div'); nm.className='thumb-name'; nm.textContent = item.name; nm.title=item.name;
-                    const dragAffordance = document.createElement('div');
-                    dragAffordance.className = 'item-drag-affordance';
-                    dragAffordance.textContent = '拖到 Max';
-                    dragAffordance.setAttribute('aria-hidden', 'true');
-                    const actionBtn = document.createElement('button');
-                    actionBtn.className = 'item-actions-button';
-                    actionBtn.type = 'button';
-                    actionBtn.textContent = '⋯';
-                    actionBtn.title = '更多操作';
+                    nm.textContent = item.name;
+                    nm.title = item.name;
                     actionBtn.setAttribute('aria-label', `${item.name} 的更多操作`);
                     actionBtn.onclick = (event) => openItemActions(event, index, true);
                     syncGridBadges(gi, item);
-                    gi.append(favBtn, img, nm, dragAffordance, actionBtn); // 把星星和显式操作入口也加进去
-                    
-                    gi.onclick = () => { 
-                        selectFile(item, index, null); 
-                        document.querySelectorAll('.grid-item').forEach(g=>g.classList.remove('active')); 
-                        gi.classList.add('active'); 
+                    gi.onclick = () => {
+                        selectFile(item, index, null);
+                        gi.classList.add('active');
                     };
                     attachFbxDrag(gi, item);
-                    gridEl.appendChild(gi);
+                    fragment.appendChild(gi);
                     if(thumbnailCache.has(thumbnailKey)) {
                         img.src = thumbnailCache.get(thumbnailKey);
                         queueUVMetadataDetection(item);
                     }
-                    else if(canAutoGenerateThumbnails && isElectron) {
-                        ipcRenderer.invoke('check-thumbnail', item.fullPath, item.date).then(res => {
-                            if(res) {
-                                img.src=res;
-                                thumbnailCache.set(thumbnailKey, res);
-                                queueUVMetadataDetection(item);
-                            }
-                            else { queueThumbnailItem(item, 'thumb-'+index); }
-                            if(index === filtered.length - 1) checkQueueStart();
-                        });
-                    } else if(canAutoGenerateThumbnails) { queueThumbnailItem(item, 'thumb-'+index); checkQueueStart(); }
-                    else { observeThumbnailItem(gi, item, index); }
-                }
-            });
-            if(isGridView && canAutoGenerateThumbnails) checkQueueStart();
+                    else if (index < eagerCount) {
+                        checkThumbnailCacheBeforeQueue(item, img.id);
+                    } else {
+                        observeThumbnailItem(gi, item, index);
+                    }
+                });
+                gridEl.appendChild(fragment);
+                checkQueueStart();
+            } else {
+                renderListRows(listEl, filtered);
+            }
         }
 
         function selectFile(item, idx, el) {
             currentSelectedIndex = idx;
-            document.querySelectorAll('.file-item, .grid-item').forEach(x=>x.classList.remove('active'));
+            document.querySelectorAll('.file-item.active, .grid-item.active').forEach(x=>x.classList.remove('active'));
             if(el) el.classList.add('active');
             if (!isElectron) webFileMap.set(item.relativePath, item.rawFile);
             selectModelItem(item);
@@ -2896,8 +2986,9 @@
             const index = currentDisplayList.indexOf(item);
             if (index < 0) return;
             const badgeHtml = renderUVBadge(item);
-            const listItem = document.getElementById('file-list')?.children[index];
+            const listItem = fileListRows[index];
             if (listItem) {
+                changedBadgeGroups.add(listItem.parentElement);
                 listItem.querySelectorAll('.uv-badge').forEach(el => el.remove());
                 const favIcon = listItem.querySelector('.fav-icon');
                 const template = document.createElement('span');
@@ -2996,11 +3087,13 @@
             const gridEl = document.getElementById('file-grid');
             if (!gridEl || typeof IntersectionObserver === 'undefined') return null;
 
-            thumbnailObserver = new IntersectionObserver((entries) => {
-                entries.forEach(entry => {
-                    if (!entry.isIntersecting) return;
+            thumbnailObserver = new IntersectionObserver((entries, observer) => {
+                if (observer !== thumbnailObserver) return;
+                const bounds = gridEl.getBoundingClientRect();
+                const visible = e => e.boundingClientRect.bottom > bounds.top && e.boundingClientRect.top < bounds.bottom;
+                entries.filter(e => e.isIntersecting).sort((a, b) => visible(b) - visible(a)).forEach(entry => {
                     const target = entry.target;
-                    thumbnailObserver.unobserve(target);
+                    observer.unobserve(target);
                     const item = currentDisplayList[Number(target.dataset.index)];
                     if (!item) return;
                     if (thumbnailCache.has(getThumbnailCacheKey(item))) {
@@ -3009,6 +3102,7 @@
                     }
                     checkThumbnailCacheBeforeQueue(item, target.dataset.thumbId);
                 });
+                checkQueueStart();
             }, { root: gridEl, rootMargin: '400px 0px', threshold: 0.01 });
 
             return thumbnailObserver;
@@ -3019,7 +3113,6 @@
             if (!observer) {
                 if (index < THUMBNAIL_AUTO_GENERATE_LIMIT) {
                     queueThumbnailItem(item, 'thumb-' + index);
-                    checkQueueStart();
                 }
                 return;
             }
@@ -3029,7 +3122,9 @@
         }
 
         function queueThumbnailItem(item, id) {
-            thumbQueue.push({ item: item, id: id, thumbnailKey: getThumbnailCacheKey(item) });
+            const job = { item, id };
+            thumbnailRequests.set(item, job);
+            thumbQueue.push(job);
         }
 
         function isThumbnailTargetCurrent(id, item) {
@@ -3040,11 +3135,11 @@
         function checkThumbnailCacheBeforeQueue(item, id) {
             if (!isElectron || !item.fullPath) {
                 queueThumbnailItem(item, id);
-                checkQueueStart();
                 return;
             }
-            ipcRenderer.invoke('check-thumbnail', item.fullPath, item.date).then(res => {
-                if (!isThumbnailTargetCurrent(id, item)) return;
+            const requests = thumbnailRequests;
+            ipcRenderer.invoke('check-thumbnail', item.fullPath, item.date).catch(() => null).then(res => {
+                if (requests !== thumbnailRequests || requests.has(item) || !isThumbnailTargetCurrent(id, item)) return;
                 if (res) {
                     const imgEl = document.getElementById(id);
                     imgEl.src = res;
@@ -3059,11 +3154,10 @@
         }
 
         function checkQueueStart() {
-            if(thumbQueue.length > 0 && !isThumbProcessing) {
-                totalThumbCount = thumbQueue.length;
-                processedThumbCount = 0;
-                processThumbQueue();
-            }
+            if (!thumbQueue.length) return;
+            if (!isThumbProcessing) processedThumbCount = 0;
+            totalThumbCount = processedThumbCount + thumbQueue.length;
+            processThumbQueue();
         }
 
         function initThumbRenderer() {
@@ -3091,159 +3185,140 @@
             thumbScene.add(fillLight);
             thumbCamera = new THREE.PerspectiveCamera(45,1,0.1,200000);
             thumbLoader = new THREE.FBXLoader();
+            thumbClayMaterial = new THREE.MeshStandardMaterial({
+                color: 0xdddddd, roughness: 0.6, metalness: 0.1, side: THREE.DoubleSide
+            });
         }
 
-        async function processThumbQueue() {
-            // 1. 队列检查
-            if(isThumbProcessing || !thumbQueue.length) { 
-                isThumbProcessing = false; 
-                if (!isScanningFolder) document.getElementById('progress-info').innerText = "";
-                return; 
-            }
-            isThumbProcessing = true;
-            processedThumbCount++;
-            
+        function processThumbQueue() {
             const prog = document.getElementById('progress-info');
-            if(prog) prog.innerText = `生成中 ${processedThumbCount}/${totalThumbCount}`;
-            
-            const {item, id} = thumbQueue.shift();
-            
-            // 元素检查
-            if(!isThumbnailTargetCurrent(id, item)) {
-                isThumbProcessing = false; 
-                setTimeout(processThumbQueue, 5); 
-                return; 
+            // Let the first image finish without competing with another FBX parse.
+            const limit = processedThumbCount <= activeThumbLoads ? 1 : THUMB_LOAD_LIMIT;
+            while (activeThumbLoads < limit && thumbQueue.length) {
+                const job = thumbQueue.shift();
+                const { item, id } = job;
+                if (thumbnailRequests.get(item) !== job) continue;
+                if (!isThumbnailTargetCurrent(id, item)) continue;
+                activeThumbLoads++;
+                isThumbProcessing = true;
+                processedThumbCount++;
+                if (prog && !isScanningFolder) prog.innerText = `生成中 ${processedThumbCount}/${totalThumbCount}`;
+                loadThumbnail(job).catch(error => {
+                    console.error('缩略图生成失败:', item.name, error);
+                }).finally(() => {
+                    activeThumbLoads--;
+                    processThumbQueue();
+                });
             }
-            // 获取路径
-            let finalPath = item.fullPath;
-            if(!finalPath && isElectron && currentBasePath) {
-                finalPath = path.join(currentBasePath, item.relativePath);
+            isThumbProcessing = activeThumbLoads > 0;
+            if (!isThumbProcessing && !isScanningFolder && prog) {
+                if (isGridView && !shouldAutoGenerateThumbnails(currentDisplayList.length)) {
+                    renderThumbnailPauseControls(currentDisplayList.length);
+                } else {
+                    prog.innerText = '';
+                }
             }
-            let url = "";
-            try {
-                url = isElectron
-                    ? await getLocalFileLoadUrl(finalPath)
-                    : (webFileMap.get(item.relativePath) ? URL.createObjectURL(webFileMap.get(item.relativePath)) : "");
-            } catch (error) {
-                console.error("创建缩略图加载 URL 失败:", error);
-                isThumbProcessing = false;
-                processThumbQueue();
-                return;
-            }
-            
-            if(!url) {
-                isThumbProcessing = false;
-                processThumbQueue();
-                return;
-            }
+        }
 
-            if(!isThumbnailTargetCurrent(id, item)) {
-                if(!isElectron) URL.revokeObjectURL(url);
-                isThumbProcessing = false;
-                setTimeout(processThumbQueue, 5);
-                return;
-            }
-            
-            // 超时保护
-            let timer = setTimeout(() => { 
-                console.warn("超时跳过:", item.name);
-                if(!isElectron) URL.revokeObjectURL(url);
-                isThumbProcessing = false; 
-                processThumbQueue(); 
-            }, 60000); 
-            thumbLoader.load(url, (obj) => {
+        // Overlap file reads only. Parsing callbacks and WebGL rendering stay on the renderer thread.
+        async function loadThumbnail(job) {
+            const { item, id } = job;
+            const finalPath = item.fullPath || (isElectron && currentBasePath && path.join(currentBasePath, item.relativePath));
+            const url = isElectron ? await getLocalFileLoadUrl(finalPath)
+                : (webFileMap.has(item.relativePath) ? URL.createObjectURL(webFileMap.get(item.relativePath)) : '');
+            if (!url) return;
+            let timer;
+            try {
+                if (thumbnailRequests.get(item) !== job || !isThumbnailTargetCurrent(id, item)) return;
+                const obj = await new Promise((resolve, reject) => {
+                    timer = setTimeout(() => reject(new Error('缩略图加载超时')), 60000);
+                    thumbLoader.load(url, resolve, undefined, reject);
+                });
+                if (thumbnailRequests.get(item) !== job || !isThumbnailTargetCurrent(id, item)) return;
+                renderThumbnail(obj, item, id, finalPath);
+            } finally {
                 clearTimeout(timer);
-                try {
-                    let hasMesh = false; 
-                    obj.traverse(c => { if(c.isMesh) hasMesh = true; });
-                    updateFileUVMetadata(item, collectModelUVChannels(obj));
-                    
-                    if(hasMesh) {
-                        // === 核心修改部分 ===
-                        // 1. 创建临时场景
-                        const localScene = new THREE.Scene();
-                        // 🟢 关键：背景设为 null (透明)，这样就没有那个灰块了
-                        localScene.background = null; 
-                        // 2. 清理相机
-                        thumbCamera.clear(); 
-                        // 3. 【矿工头灯】灯光绑在相机上
-                        const headLight = new THREE.DirectionalLight(0xffffff, 1.5);
-                        headLight.position.set(0, 0, 1); 
-                        thumbCamera.add(headLight);
-                        const topLight = new THREE.DirectionalLight(0xffffff, 0.8);
-                        topLight.position.set(0, 1, 0); 
-                        thumbCamera.add(topLight);
-                        // 4. 把相机放入场景
-                        localScene.add(thumbCamera);
-                        
-                        // 5. 白模材质
-                        const clayMat = new THREE.MeshStandardMaterial({ 
-                            color: 0xdddddd, roughness: 0.6, metalness: 0.1, side: THREE.DoubleSide
-                        });
-                        
-                        obj.traverse(c => { 
-                            if(c.isMesh) {
-                                c.material = clayMat; 
-                                if(c.geometry) c.geometry.computeVertexNormals(); 
-                            }
-                        });
-                        // 6. 居中与缩放计算
-                        const box = new THREE.Box3().setFromObject(obj);
-                        const sphere = new THREE.Sphere();
-                        box.getBoundingSphere(sphere);
-                        
-                        if(isNaN(sphere.radius) || sphere.radius <= 0) sphere.radius = 10;
-                        
-                        obj.position.sub(sphere.center);
-                        obj.position.y += sphere.radius * 0.15; 
-                        localScene.add(obj);
-                        const fov = thumbCamera.fov * (Math.PI / 180);
-                        let dist = sphere.radius / Math.sin(fov / 2);
-                        
-                        // 🟢 关键：改小这个数字，模型就变大了
-                        dist *= 1.05; 
-                        
-                        const viewDir = new THREE.Vector3(1, 0.8, 1).normalize();
-                        thumbCamera.position.copy(viewDir.multiplyScalar(dist));
-                        thumbCamera.lookAt(0, 0, 0);
-                        thumbCamera.near = Math.max(0.01, sphere.radius / 100);
-                        thumbCamera.far = Math.max(200000, sphere.radius * 20);
-                        thumbCamera.updateProjectionMatrix(); 
-                        
-                        // 7. 渲染
-                        thumbRenderer.clear();
-                        thumbRenderer.render(localScene, thumbCamera);
-                        
-                        // 8. 输出
-                        const data = thumbRenderer.domElement.toDataURL("image/png");
-                        const imgEl = document.getElementById(id);
-                        if(imgEl && isThumbnailTargetCurrent(id, item)) {
-                            imgEl.src = data;
-                            
-                            // 🟢🟢🟢 修复点：一定要把透明度改回 1，否则就是灰的！ 🟢🟢🟢
-                            imgEl.style.opacity = '1'; 
-                        }
-                        
-                        thumbnailCache.set(getThumbnailCacheKey(item), data);
-                        if(isElectron && finalPath) {
-                            ipcRenderer.invoke('save-thumbnail', finalPath, item.date, data).catch(err => console.error(err));
-                        }
-                        
-                        // 9. 拆灯（重要）
-                        thumbCamera.remove(headLight);
-                        thumbCamera.remove(topLight);
+                if (!isElectron) URL.revokeObjectURL(url);
+            }
+        }
+
+        function renderThumbnail(obj, item, id, finalPath) {
+            let hasMesh = false;
+            obj.traverse(c => { if(c.isMesh) hasMesh = true; });
+            updateFileUVMetadata(item, collectModelUVChannels(obj));
+
+            if(hasMesh) {
+                // === 核心修改部分 ===
+                // 1. 创建临时场景
+                const localScene = new THREE.Scene();
+                // 🟢 关键：背景设为 null (透明)，这样就没有那个灰块了
+                localScene.background = null;
+                // 2. 清理相机
+                thumbCamera.clear();
+                // 3. 【矿工头灯】灯光绑在相机上
+                const headLight = new THREE.DirectionalLight(0xffffff, 1.5);
+                headLight.position.set(0, 0, 1);
+                thumbCamera.add(headLight);
+                const topLight = new THREE.DirectionalLight(0xffffff, 0.8);
+                topLight.position.set(0, 1, 0);
+                thumbCamera.add(topLight);
+                // 4. 把相机放入场景
+                localScene.add(thumbCamera);
+
+                // 5. 白模材质
+                obj.traverse(c => {
+                    if(c.isMesh) {
+                        c.material = thumbClayMaterial;
+                        if(c.geometry) c.geometry.computeVertexNormals();
                     }
-                } catch(e) { console.error("渲染错误:", e); }
-                
-                if(!isElectron) URL.revokeObjectURL(url);
-                isThumbProcessing = false; 
-                setTimeout(processThumbQueue, 10); 
-            }, undefined, (err) => { 
-                clearTimeout(timer); 
-                console.error("加载失败:", err);
-                isThumbProcessing = false; 
-                processThumbQueue(); 
-            });
+                });
+                // 6. 居中与缩放计算
+                const box = new THREE.Box3().setFromObject(obj);
+                const sphere = new THREE.Sphere();
+                box.getBoundingSphere(sphere);
+
+                if(isNaN(sphere.radius) || sphere.radius <= 0) sphere.radius = 10;
+
+                obj.position.sub(sphere.center);
+                obj.position.y += sphere.radius * 0.15;
+                localScene.add(obj);
+                const fov = thumbCamera.fov * (Math.PI / 180);
+                let dist = sphere.radius / Math.sin(fov / 2);
+
+                // 🟢 关键：改小这个数字，模型就变大了
+                dist *= 1.05;
+
+                const viewDir = new THREE.Vector3(1, 0.8, 1).normalize();
+                thumbCamera.position.copy(viewDir.multiplyScalar(dist));
+                thumbCamera.lookAt(0, 0, 0);
+                thumbCamera.near = Math.max(0.01, sphere.radius / 100);
+                thumbCamera.far = Math.max(200000, sphere.radius * 20);
+                thumbCamera.updateProjectionMatrix();
+
+                // 7. 渲染
+                thumbRenderer.clear();
+                thumbRenderer.render(localScene, thumbCamera);
+
+                // 8. 输出
+                const data = thumbRenderer.domElement.toDataURL("image/png");
+                const imgEl = document.getElementById(id);
+                if(imgEl && isThumbnailTargetCurrent(id, item)) {
+                    imgEl.src = data;
+
+                    // 🟢🟢🟢 修复点：一定要把透明度改回 1，否则就是灰的！ 🟢🟢🟢
+                    imgEl.style.opacity = '1';
+                }
+
+                thumbnailCache.set(getThumbnailCacheKey(item), data);
+                if(isElectron && finalPath) {
+                    ipcRenderer.invoke('save-thumbnail', finalPath, item.date, data).catch(err => console.error(err));
+                }
+
+                // 9. 拆灯（重要）
+                thumbCamera.remove(headLight);
+                thumbCamera.remove(topLight);
+                obj.traverse(c => c.geometry?.dispose());
+            }
         }
 
         function handleWebFiles(files) {
@@ -3352,7 +3427,7 @@
                 if (files.length > 0) showFolderActionsHint();
 
                 const progressEl = document.getElementById('progress-info');
-                if (progressEl && !isThumbProcessing) {
+                if (progressEl && !isThumbProcessing && (result.canceled || !isGridView || shouldAutoGenerateThumbnails(files.length))) {
                     progressEl.innerText = result.canceled ? `扫描已取消，已加载 ${files.length} 个 FBX` : "";
                 }
                 return true;
@@ -3448,6 +3523,7 @@
 
          function applyModelTransform(model) {
             if (!model) return;
+            invalidatePreview();
             
             // 1. 先重置模型位置到 (0,0,0)，防止多次计算叠加
             model.position.set(0, 0, 0);
@@ -3796,7 +3872,22 @@
             controls.target.set(0, 2, 0);
             controls.screenSpacePanning = true; 
 
-            loader = new THREE.FBXLoader();
+            if (isElectron && window.electronAPI.modelWorker && THREE.FBXPreviewLoader) {
+                loader = new THREE.FBXPreviewLoader();
+                loader.fastScene = window.electronAPI.modelFastScene;
+                loader.fastAnimation = window.electronAPI.modelFastAnimation;
+                loader.fastBinary = window.electronAPI.modelFastBinary;
+                loader.fastTransfer = window.electronAPI.modelFastTransfer;
+                loader.fastPrepare = window.electronAPI.modelFastPrepare;
+                loader.fastStatic = window.electronAPI.modelFastStatic;
+                loader.cacheEnabled = window.electronAPI.modelCache;
+                if (window.electronAPI.modelFastRead) {
+                    loader.fileVersion = url => window.electronAPI.invoke('get-fbx-version', url);
+                    if (window.electronAPI.modelSelectiveRead) {
+                        loader.readPreview = (url, version) => window.electronAPI.invoke('read-fbx-preview', url, version);
+                    }
+                }
+            } else loader = new THREE.FBXLoader();
             ddsLoader = new THREE.DDSLoader();
             tgaLoader = new THREE.TGALoader(); 
             textureLoader = new THREE.TextureLoader();
@@ -3805,6 +3896,8 @@
             initGridSystem();
             
             viewCube = new ViewCube(camera, controls);
+            renderer.domElement.addEventListener('webglcontextrestored', invalidatePreview);
+            viewCube.domElement.addEventListener('webglcontextrestored', invalidatePreview);
             uvViewer = new UVViewer(); 
             initDraggableInputs();
 
@@ -3820,7 +3913,7 @@
             if (index < 0 || index >= currentDisplayList.length) return;
             currentSelectedIndex = index;
             const item = currentDisplayList[index];
-            document.querySelectorAll('.file-item, .grid-item').forEach(x=>x.classList.remove('active'));
+            document.querySelectorAll('.file-item.active, .grid-item.active').forEach(x=>x.classList.remove('active'));
             if(isGridView) {
                 const gridItems = document.getElementById('file-grid').children;
                 if(gridItems[index]) {
@@ -3829,9 +3922,8 @@
                     el.scrollIntoView({ block: 'nearest', behavior: 'auto' });
                 }
             } else {
-                const listItems = document.getElementById('file-list').children;
-                if(listItems[index]) {
-                    const el = listItems[index];
+                const el = fileListRows[index];
+                if (el) {
                     el.classList.add('active');
                     el.scrollIntoView({ block: 'nearest', behavior: 'auto' });
                 }
@@ -4024,6 +4116,7 @@
             loading.style.display = 'flex'; 
             loadSequenceId++;
             const myLoadId = loadSequenceId;
+            loader.cancel?.();
 
             let loadUrl = ""; let displayPath = identifier;
             try {
@@ -4065,7 +4158,15 @@
                 restorePreviewUVChannel();
                 if (currentModel) {
                     clearNormalsHelpers(); scene.remove(currentModel);
-                    currentModel.traverse(child => { if(child.isMesh) { child.geometry.dispose(); if(Array.isArray(child.material)) child.material.forEach(m=>m.dispose()); else child.material.dispose(); } });
+                    releasePreviewBatch();
+                    const shared = loader.fastScene && new Set([matStandard, matWire, matUV, matVertexColor]);
+                    currentModel.traverse(child => {
+                        if (!child.isMesh) return;
+                        child.geometry.dispose();
+                        const material = child.material;
+                        if (Array.isArray(material)) material.forEach(m => m.dispose());
+                        else if (!shared || !shared.has(material)) material.dispose();
+                    });
                 }
                 currentModel = object;
                 const uvChannels = updateUVChannelOptions(object);
@@ -4088,7 +4189,9 @@
             },
             (error) => { 
                 if (myLoadId === loadSequenceId) {
-                    console.error(error); loading.innerText = "加载失败"; setTimeout(() => { loading.style.display = 'none'; }, 2000); 
+                    console.error(error); loading.innerText = "加载失败"; setTimeout(() => {
+                        if (myLoadId === loadSequenceId) loading.style.display = 'none';
+                    }, 2000);
                 }
             });
         }
@@ -4160,6 +4263,7 @@
         }
         // 4. 核心刷新函数
         function updateMaterialState() {
+            releasePreviewBatch();
             // --- A. 更新按钮高亮 ---
             ['btn-std', 'btn-edged', 'btn-wire', 'btn-vcolor', 'btn-valpha', 'btn-uv'].forEach(id => {
                 const el = document.getElementById(id);
@@ -4224,6 +4328,13 @@
             }
             
             applyDoubleSided();
+            if (loader.fastScene && targetMat === matStandard && !isEdgedFaces && THREE.createPreviewBatch) {
+                try {
+                    previewBatch = THREE.createPreviewBatch(currentModel, matStandard);
+                } catch (error) {
+                    console.warn('Static preview batch unavailable', error);
+                }
+            }
         }
         // 4. 修正后的位置切换逻辑
         function toggleOriginMode() {
@@ -4245,6 +4356,7 @@
         }
 
         function toggleNormals() {
+            invalidatePreview();
             isNormalsVisible = !isNormalsVisible;
             const btn = document.getElementById('btn-normals');
             btn.innerText = isNormalsVisible ? "隐藏法线 (Hide Normals)" : "显示法线 (Normals)";
@@ -4289,6 +4401,8 @@
 
         function applyDoubleSided() {
             if (!currentModel) return;
+            // This is also the last step of updateMaterialState (F3/F4 and colors).
+            invalidatePreview();
             const side = isDoubleSided ? THREE.DoubleSide : THREE.FrontSide;
             currentModel.traverse(child => {
                 if (child.isMesh) {
@@ -4443,11 +4557,35 @@
             gridSelect.value = targetValue;
             
             // 6. 触发更新
-            changeGridSystem();
+            changeGridSystem(!loader.fastScene);
+        }
+
+        let previewBatch = null;
+        function releasePreviewBatch() {
+            previewBatch?.geometry.dispose();
+            previewBatch = null;
         }
 
         function renderFrame() {
-            renderer.render(scene, camera);
+            const batch = previewBatch;
+            if (!batch || !currentModel?.visible) return renderer.render(scene, camera);
+            // Only substitute during the draw. UI traversal, picking, UV and
+            // camera fitting always see the original meshes and hierarchy.
+            currentModel.visible = false;
+            scene.add(batch);
+            try {
+                currentModel.updateMatrix();
+                batch.matrix.multiplyMatrices(currentModel.matrix, currentModel.children[0].matrix);
+                batch.matrixWorldNeedsUpdate = true;
+                renderer.render(scene, camera);
+            } catch (error) {
+                releasePreviewBatch();
+                console.warn('Retrying individual mesh draws', error);
+            } finally {
+                scene.remove(batch);
+                currentModel.visible = true;
+            }
+            if (!previewBatch) renderer.render(scene, camera);
         }
 
         let ctxTargetIndex = -1; 
@@ -4599,7 +4737,7 @@ if (fileListEl) {
 
         function manualSnapshot() {
             if (ctxTargetIndex === -1 || !currentModel) return;
-            renderer.render(scene, camera);
+            renderFrame();
             const canvas = renderer.domElement;
             const size = Math.min(canvas.width, canvas.height);
             const tmpCanvas = document.createElement('canvas');
@@ -4616,6 +4754,8 @@ if (fileListEl) {
                 setTimeout(()=> imgEl.parentElement.style.border = '', 1500);
             }
             const fileItem = currentDisplayList[ctxTargetIndex];
+            // A pending automatic render must not overwrite a manual snapshot.
+            thumbnailRequests.set(fileItem, null);
             thumbnailCache.set(getThumbnailCacheKey(fileItem), base64);
             let savePath = fileItem.fullPath;
             if(!savePath && isElectron && currentBasePath) {
@@ -4629,8 +4769,10 @@ if (fileListEl) {
         function forceRegenerate() {
             if(ctxTargetIndex !== -1) {
                 const item = currentDisplayList[ctxTargetIndex];
-                thumbQueue.unshift({ item: item, id: 'thumb-' + ctxTargetIndex });
-                if(!isThumbProcessing) processThumbQueue();
+                const job = { item, id: 'thumb-' + ctxTargetIndex };
+                thumbnailRequests.set(item, job);
+                thumbQueue.unshift(job);
+                checkQueueStart();
             }
         }
 
@@ -4649,6 +4791,34 @@ if (fileListEl) {
             renderFrame();
         }
 
+        let lastPreview = null;
+        function invalidatePreview() {
+            lastPreview = null;
+        }
+
+        function previewUnchanged() {
+            if (isUVMode || isAutoFixing) {
+                invalidatePreview();
+                return false;
+            }
+            if (lastPreview && lastPreview.model === currentModel &&
+                lastPreview.position.equals(camera.position) && lastPreview.rotation.equals(camera.quaternion) &&
+                lastPreview.up.equals(camera.up) && lastPreview.target.equals(controls.target) &&
+                lastPreview.projection.equals(camera.projectionMatrix) && lastPreview.hover === viewCube?.hoverIndex) return true;
+            lastPreview ??= {
+                position: new THREE.Vector3(), rotation: new THREE.Quaternion(), up: new THREE.Vector3(),
+                target: new THREE.Vector3(), projection: new THREE.Matrix4()
+            };
+            lastPreview.position.copy(camera.position);
+            lastPreview.rotation.copy(camera.quaternion);
+            lastPreview.up.copy(camera.up);
+            lastPreview.target.copy(controls.target);
+            lastPreview.projection.copy(camera.projectionMatrix);
+            lastPreview.model = currentModel;
+            lastPreview.hover = viewCube?.hoverIndex;
+            return false;
+        }
+
         function animate(timestamp) {
             animationFrameRequestId = requestAnimationFrame(animate);
             const frameTimestamp = Number.isFinite(timestamp) ? timestamp : performance.now();
@@ -4659,9 +4829,11 @@ if (fileListEl) {
             
             // 1. 🟢 修复：驱动补间动画 (让 T/F/L/R/P 和 ViewCube 点击生效)
             if (window.TWEEN) TWEEN.update();
-            // 2. 🟢 修复：更新 ViewCube (让左上角小方块跟随旋转)
-            if (viewCube) viewCube.update();
             controls.update();
+            // Keep input and tweens live, but don't submit identical WebGL
+            // frames while Chromium is painting the file list.
+            if (previewUnchanged()) return;
+            if (viewCube) viewCube.update();
             // --- UV 动画逻辑 ---
             if (isUVMode && matUV && matUV.map) {
                 advanceUVRotation(deltaSeconds);
@@ -4675,7 +4847,7 @@ if (fileListEl) {
                 }
             }
             
-            renderer.render(scene, camera);
+            renderFrame();
         }
 
         function regenerateAllThumbnails() {
@@ -4818,7 +4990,7 @@ function processNextInFixQueue() {
                 gridObj.visible = false;          // 截图前关掉
             }
             // 3. 强制渲染主画面
-            renderer.render(scene, camera);
+            renderFrame();
             
             // 🟢 4. 恢复网格状态
             if (gridObj) {
@@ -4905,7 +5077,7 @@ function initGridSystem() {
     // 初始加载一次默认网格
     changeGridSystem();
 }
-function changeGridSystem() {
+function changeGridSystem(draw = true) {
     const selector = document.getElementById('grid-size-select');
     if (!selector) return; // 防止报错
     
@@ -4942,7 +5114,7 @@ function changeGridSystem() {
     scene.add(gridHelper);
     
     if(info) info.innerText = text;
-    renderFrame(); // 刷新画面
+    if (draw) renderFrame(); // 加载模型时等相机就绪后统一绘制
 }
 const UV_HISTORY_LIMIT = 50;
 const UV_CONTROL_DEFAULTS = {
@@ -5349,7 +5521,7 @@ function resetUVMax({ recordHistory = true } = {}) {
             if(typeof gridHelper !== 'undefined' && gridHelper) {
                 gridHelper.visible = !gridHelper.visible;
                 // 强制重绘一帧，确保立即看到效果
-                if(renderer && scene && camera) renderer.render(scene, camera);
+                if(renderer && scene && camera) renderFrame();
             }
         }
         // --- F3 / F4 模式 ---

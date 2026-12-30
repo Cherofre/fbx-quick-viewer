@@ -1,5 +1,9 @@
 ## Now
 
+Review dependency updates separately from the tested v1.0.9 build. The release audit reported 17 findings including development tools and 3 with development dependencies omitted. Electron is a development dependency that also ships in the application. See [v1.0.9 verification](docs/v1.0.9-validation.md) for coverage and limits.
+
+## Previous work · v1.0.8
+
 - [x] Confirm the v1.0.7 Release assets and Range requests are currently reachable, indicating a transient large-download failure.
 - [x] Add non-blocking retries, full-installer fallback, friendly errors, persistent logging, manual retry IPC, and retrying/error UI actions.
 - [x] Add controller regression coverage and complete the full suite, audit, package inspection, packaged smoke, and update UI visual checks.

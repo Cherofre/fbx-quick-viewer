@@ -36,6 +36,8 @@ function createFakeGet(responses, requestedUrls) {
 }
 
 async function run() {
+    assert.strictEqual(compareVersions('v1.0.9', '1.0.8'), 1);
+    assert.strictEqual(compareVersions('v1.0.9', '1.0.9'), 0);
     assert.strictEqual(normalizeVersion('v1.0.8'), '1.0.8');
     assert.strictEqual(compareVersions('1.0.8', '1.0.7'), 1);
     assert.strictEqual(compareVersions('v1.0.7', '1.0.7'), 0);

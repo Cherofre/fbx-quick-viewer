@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
+const { scanFolder, cancelScan, RustScanner } = require('./folder-scan');
 const { findRelatedMeshPath } = require('./mesh-path');
 const { findOpenFbxPath } = require('./open-fbx');
 const { createAutoUpdateController } = require('./auto-update');
@@ -17,6 +18,13 @@ const rendererOpenFileReady = new Set();
 const initialOpenFbxPaths = new Map();
 const pendingOpenFbxPaths = new Map();
 const activeScans = new Map();
+const rustScanner = process.platform === 'win32' && process.env.FBX_QUICK_VIEWER_RUST_SCAN !== '0'
+    ? new RustScanner({
+        index: process.env.FBX_QUICK_VIEWER_SCAN_INDEX !== '0',
+        binary: app.isPackaged ? path.join(process.resourcesPath, 'fbx-scan.exe') : undefined,
+        warn: app.isPackaged ? () => {} : console.warn
+    }) : null;
+const smokeScans = process.env.FBX_QUICK_VIEWER_SMOKE === '1' ? [] : null;
 let cachedDataDir = null;
 let cachedThumbnailDataDir = null;
 let thumbnailCachePromptedThisSession = false;
@@ -223,7 +231,7 @@ function createWindow(options = {}) {
         initialOpenFbxPaths.delete(senderId);
         pendingOpenFbxPaths.delete(senderId);
         const scanState = activeScans.get(senderId);
-        if (scanState) scanState.canceled = true;
+        if (scanState) cancelScan(scanState);
         activeScans.delete(senderId);
         if (mainWindow === browserWindow) mainWindow = [...appWindows][0] || null;
         if (lastFocusedWindow === browserWindow) lastFocusedWindow = mainWindow;
@@ -248,6 +256,25 @@ function runSmokeAssertions(targetWindow) {
             }
 
             const smokeFile = ${smokeFilePath};
+            const scanDir = ${JSON.stringify(process.env.FBX_QUICK_VIEWER_SMOKE_SCAN || '')};
+            for (const requestId of scanDir ? ['smoke-1', 'smoke-2'] : []) {
+                // The invoke reply and the progress event can arrive in either order.
+                let unsubscribe, timer;
+                const reported = new Promise(resolve => {
+                    unsubscribe = window.electronAPI.onScanProgress(value => {
+                        if (value.requestId === requestId && value.foundCount === 1) resolve(value);
+                    });
+                    timer = setTimeout(() => resolve(null), 2000);
+                });
+                const scan = await window.electronAPI.invoke('scan-folder', scanDir, requestId);
+                const progress = await reported;
+                clearTimeout(timer);
+                unsubscribe();
+                if (scan.requestId !== requestId || scan.canceled || scan.files.length !== 1
+                    || scan.files[0].fullPath !== smokeFile || progress?.foundCount !== 1) {
+                    return { ok: false, reason: 'folder scan IPC or progress mismatch' };
+                }
+            }
             if (smokeFile) {
                 const localUrl = await window.electronAPI.invoke('create-local-file-url', smokeFile);
                 if (!localUrl || !localUrl.startsWith('${LOCAL_FILE_SCHEME}://')) {
@@ -258,6 +285,35 @@ function runSmokeAssertions(targetWindow) {
                 const body = await response.text();
                 if (!response.ok || !body.includes('SMOKE_LOCAL_FILE')) {
                     return { ok: false, reason: 'local file protocol did not return smoke content' };
+                }
+            }
+
+            const fixture = ${JSON.stringify(process.env.FBX_QUICK_VIEWER_SMOKE_MODEL || '')};
+            if (fixture) {
+                const expectWorker = ${process.env.FBX_QUICK_VIEWER_MODEL_WORKER !== '0'};
+                if ((loader instanceof THREE.FBXPreviewLoader) !== expectWorker) {
+                    return { ok: false, reason: 'wrong preview loader' };
+                }
+                const url = await window.electronAPI.invoke('create-local-file-url', fixture);
+                const original = loader.parse;
+                let sync = false;
+                loader.parse = function(...args) { sync = true; return original.apply(this, args); };
+                const model = await new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
+                if (expectWorker && ${process.env.FBX_QUICK_VIEWER_MODEL_CACHE !== '0'}) {
+                    if (loader.cacheStats?.hit !== false) return { ok: false, reason: 'missing initial cache miss' };
+                    const again = await new Promise((resolve, reject) => loader.load(url, resolve, undefined, reject));
+                    if (!loader.cacheStats?.hit || again.children[0].geometry === model.children[0].geometry) {
+                        return { ok: false, reason: 'FBX cache hit or isolation failed' };
+                    }
+                    const expectFastRead = ${JSON.stringify(process.env.FBX_QUICK_VIEWER_SMOKE_FAST_READ || '')};
+                    if (expectFastRead && loader.cacheStats.skippedRead !== (expectFastRead === '1')) {
+                        return { ok: false, reason: 'wrong FBX read path' };
+                    }
+                } else if (loader.cacheStats) return { ok: false, reason: 'unexpected FBX cache use' };
+                loader.parse = original;
+                if (sync === expectWorker || model.children.length !== 4 ||
+                    model.children.some(mesh => mesh.geometry.attributes.uv.count !== 54)) {
+                    return { ok: false, reason: 'worker or synchronous FBX fixture failed' };
                 }
             }
 
@@ -422,6 +478,12 @@ function runSmokeAssertions(targetWindow) {
                 return;
             }
         }
+        if (app.isPackaged && process.env.FBX_QUICK_VIEWER_SMOKE_SCAN) {
+            fs.writeFileSync(path.join(app.getPath('userData'), 'scan-smoke.json'), JSON.stringify({
+                portable: !!process.env.PORTABLE_EXECUTABLE_DIR, scans: smokeScans
+            }));
+        }
+        rustScanner?.close();
         console.log('Smoke check passed: preload APIs and local file protocol are available');
         app.exit(0);
     }).catch(error => {
@@ -467,6 +529,7 @@ function registerLocalFileProtocol() {
 }
 
 app.whenReady().then(() => {
+    rustScanner?.warmup();
     registerLocalFileProtocol();
     createWindow({ primary: true, initialFbxPath: initialProcessFbxPath });
     initialProcessFbxPath = '';
@@ -485,6 +548,7 @@ app.whenReady().then(() => {
     });
     autoUpdateController.setup();
 });
+app.on('will-quit', () => rustScanner?.close());
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
 ipcMain.handle('consume-open-fbx-path', (event) => {
@@ -590,6 +654,43 @@ function createLocalFileUrl(filePath) {
     const displayName = encodeURIComponent(path.basename(resolvedPath));
     return `${LOCAL_FILE_SCHEME}://file/${token}/${displayName}`;
 }
+
+function issuedFbxPath(event, url) {
+    if (!rustScanner || !isTrustedSender(event) || typeof url !== 'string' ||
+        process.env.FBX_QUICK_VIEWER_FAST_READ === '0') return null;
+    // Only the exact main file URL issued by createLocalFileUrl is eligible.
+    const prefix = LOCAL_FILE_SCHEME + '://file/';
+    if (!url.startsWith(prefix)) return null;
+    const token = url.slice(prefix.length).split('/', 1)[0];
+    const file = localFileTokens.get(token)?.filePath;
+    if (!file || !/\.fbx$/i.test(file) ||
+        url !== prefix + token + '/' + encodeURIComponent(path.basename(file))) return null;
+    return file;
+}
+
+ipcMain.handle('get-fbx-version', (event, url) => {
+    const file = issuedFbxPath(event, url);
+    return file ? rustScanner.version(file) : null;
+});
+
+const pendingPreviews = new WeakMap();
+ipcMain.handle('read-fbx-preview', async (event, url, version) => {
+    const file = issuedFbxPath(event, url);
+    if (!file || process.env.FBX_QUICK_VIEWER_SELECTIVE_READ === '0' ||
+        typeof version !== 'string' || version.length > 192) return null;
+    const request = {};
+    const current = () => pendingPreviews.get(event.sender) === request && !event.sender.isDestroyed();
+    pendingPreviews.set(event.sender, request);
+    try {
+        if (await rustScanner.version(file) !== version || !current()) return null;
+        const size = Number(version.split(':')[6]);
+        return await require('./fbx-selective').readDdsPreview(file, size, current);
+    } catch {
+        return null; // Unsupported layout, file changed or cancelled: keep normal loading.
+    } finally {
+        if (pendingPreviews.get(event.sender) === request) pendingPreviews.delete(event.sender);
+    }
+});
 
 function isTrustedSender(event) {
     if (!event || !event.sender) return false;
@@ -894,94 +995,11 @@ ipcMain.handle('save-uv-metadata', async (event, cacheData) => {
     }
 });
 
-const SKIPPED_SCAN_ENTRIES = new Set(['node_modules', 'fbx_cache']);
-const SCAN_PROGRESS_INTERVAL_MS = 120;
-const SCAN_YIELD_INTERVAL = 100;
-
-function shouldSkipScanEntry(name) {
-    return SKIPPED_SCAN_ENTRIES.has(name) || String(name || '').startsWith('.');
-}
-
-async function yieldToEventLoop() {
-    return new Promise(resolve => setImmediate(resolve));
-}
-
-function sendScanProgress(event, scanState, currentDir, force = false) {
-    if (!event || !event.sender || event.sender.isDestroyed()) return;
-
-    const now = Date.now();
-    if (!force && now - scanState.lastProgressAt < SCAN_PROGRESS_INTERVAL_MS) return;
-
-    scanState.lastProgressAt = now;
-    event.sender.send('scan-progress', {
-        requestId: scanState.requestId,
-        processedCount: scanState.processedCount,
-        foundCount: scanState.foundCount,
-        currentDir,
-        canceled: scanState.canceled
-    });
-}
-
-async function getAllFbxFilesAsync(dir, rootDir, scanState, event) {
-    const results = [];
-    const pendingDirs = [dir];
-
-    while (pendingDirs.length > 0 && !scanState.canceled) {
-        const currentDir = pendingDirs.pop();
-        let entries;
-
-        try {
-            entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
-        } catch (error) {
-            continue;
-        }
-
-        for (const entry of entries) {
-            if (scanState.canceled) break;
-            if (shouldSkipScanEntry(entry.name)) continue;
-
-            const filePath = path.join(currentDir, entry.name);
-            scanState.processedCount++;
-
-            if (entry.isDirectory()) {
-                pendingDirs.push(filePath);
-            } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.fbx')) {
-                try {
-                    const stat = await fs.promises.stat(filePath);
-                    if (stat && stat.isFile()) {
-                        const relPath = path.relative(rootDir, filePath).replace(/\\/g, '/');
-                        results.push({
-                            relativePath: relPath,
-                            fullPath: filePath,
-                            mtime: stat.mtimeMs,
-                            name: entry.name
-                        });
-                        scanState.foundCount++;
-                    }
-                } catch (error) {
-                    // 忽略单个文件的权限或读取错误，继续扫描其它文件。
-                }
-            }
-
-            if (scanState.processedCount % SCAN_YIELD_INTERVAL === 0) {
-                sendScanProgress(event, scanState, currentDir);
-                await yieldToEventLoop();
-            }
-        }
-
-        sendScanProgress(event, scanState, currentDir);
-        await yieldToEventLoop();
-    }
-
-    sendScanProgress(event, scanState, rootDir, true);
-    return results;
-}
-
 ipcMain.handle('cancel-scan', async event => {
     if (!isTrustedSender(event)) return false;
     const scanState = activeScans.get(event.sender.id);
     if (!scanState) return false;
-    scanState.canceled = true;
+    cancelScan(scanState);
     return true;
 });
 
@@ -994,7 +1012,7 @@ ipcMain.handle('scan-folder', async (event, customPath, requestId) => {
         if (!customPath) return { path: "", files: [] };
 
         const previousScan = activeScans.get(senderId);
-        if (previousScan) previousScan.canceled = true;
+        if (previousScan) cancelScan(previousScan);
         scanState = {
             requestId,
             canceled: false,
@@ -1004,7 +1022,12 @@ ipcMain.handle('scan-folder', async (event, customPath, requestId) => {
         };
         activeScans.set(senderId, scanState);
 
-        const files = await getAllFbxFilesAsync(customPath, customPath, scanState, event);
+        const files = await scanFolder(customPath, scanState, event, rustScanner);
+        if (smokeScans) smokeScans.push({
+            backend: scanState.backend, pid: scanState.workerPid, count: files.length,
+            read: scanState.directoriesRead, reused: scanState.directoriesReused
+        });
+        if (rustScanner && !app.isPackaged) console.log('[fbx-scan]', scanState.backend, files.length, 'FBX', scanState.workerPid);
         return { path: customPath, files, canceled: scanState.canceled, requestId };
     } catch (error) { 
         console.error("Scan error:", error); // 最好打印一下错误
